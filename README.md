@@ -25,3 +25,13 @@ pnpm test
 1. `wrangler.jsonc` の `PUBLIC_ORIGIN`、D1 の `database_id`、KV（`OAUTH_KV`）の `id` を本番の値にする。
 2. LINE Developers のLINEログインチャネルにコールバックURL `<PUBLIC_ORIGIN>/callback/line`、Google Cloud の OAuth クライアントにリダイレクトURI `<PUBLIC_ORIGIN>/callback/google` を登録する。
 3. `pnpm exec wrangler secret put <名前>` で `CONFIRM_TOKEN_SECRET`・`LINE_CHANNEL_ID`・`LINE_CHANNEL_SECRET`・`GOOGLE_CLIENT_ID`・`GOOGLE_CLIENT_SECRET` を登録する。
+
+## 運営者CLI
+
+店の登録・設定変更・停止、オーナーの招待、スタッフの無効化、退会の取り消しを行う。操作の一覧は `pnpm ops` で表示する。
+
+```sh
+pnpm ops workspace:create --name "店の名前" --domain fitness --line-url https://lin.ee/xxxx --owner "オーナーの名前"
+```
+
+既定ではローカルの D1 / KV が対象。本番に対して行うときは `--remote` を付ける（`pnpm exec wrangler login` が必要）。書き込みの前に内容を表示して確認する。招待リンクは一度しか表示されない。

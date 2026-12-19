@@ -1,11 +1,53 @@
 import type { IdpIdentity, IdpName } from "../auth/idp";
 import { isUniqueViolation, sha256Hex } from "../lib/idempotency";
 import { uuidv7 } from "../lib/ids";
-import { nowIso } from "../lib/time";
+import { msToIso, nowIso } from "../lib/time";
 
 /** 招待（docs/basic-design.md 4.4.2）。D1 にはトークンの SHA-256（16進）だけを置く。 */
 export function inviteTokenHash(token: string): Promise<string> {
   return sha256Hex(token);
+}
+
+const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface NewInvite {
+  workspaceId: string;
+  /** 顧客なら null */
+  providerRole: "owner" | "staff" | null;
+  displayName: string;
+  /** 顧客の招待では必須 */
+  assignedProviderId: string | null;
+  /** 運営者CLIからの発行は null */
+  createdBy: string | null;
+}
+
+/** 招待を作る文と、一度だけ見せるトークン（32バイトの乱数、docs/detailed-design.md 4.11） */
+export async function createInviteStatement(
+  db: D1Database,
+  invite: NewInvite,
+  nowMs: number,
+): Promise<{ token: string; expiresAt: string; statement: D1PreparedStatement }> {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const expiresAt = msToIso(nowMs + INVITE_TTL_MS);
+  const statement = db
+    .prepare(
+      `INSERT INTO invites (token_hash, workspace_id, role, provider_role, display_name, assigned_provider_id,
+                            created_by, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      await inviteTokenHash(token),
+      invite.workspaceId,
+      invite.providerRole ? "provider" : "client",
+      invite.providerRole,
+      invite.displayName,
+      invite.assignedProviderId,
+      invite.createdBy,
+      expiresAt,
+      msToIso(nowMs),
+    );
+  return { token, expiresAt, statement };
 }
 
 export interface OpenInvite {

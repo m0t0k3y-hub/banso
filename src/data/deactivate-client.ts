@@ -1,7 +1,7 @@
 import { msToIso } from "../lib/time";
 
 /** 無効化から物理削除までの日数（docs/basic-design.md 6.3） */
-const DELETION_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+export const DELETION_GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export function deletionScheduledMs(deactivatedMs: number): number {
   return deactivatedMs + DELETION_GRACE_MS;

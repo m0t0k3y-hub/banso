@@ -22,6 +22,7 @@
     "test": "vitest run",
     "typecheck": "wrangler types --strict-vars=false && tsc --noEmit",
     "cf-typegen": "wrangler types --strict-vars=false",
+    "ops": "node scripts/ops.mjs",
     "db:migrate:local": "wrangler d1 migrations apply banso --local",
     "db:migrate:remote": "wrangler d1 migrations apply banso --remote"
   },
