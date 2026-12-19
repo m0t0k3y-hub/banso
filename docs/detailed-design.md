@@ -6,6 +6,10 @@
 | :---- | :---- | :---- |
 | 0.1 | 2026-12-19 | 作成開始。基本設計書v1.2の8章「詳細設計への持ち越し事項」を質問形式で順に確定し、本書に反映する。 |
 | 1.0 | 2026-12-19 | 決定1〜14を反映し、実装に直結する事項（共通規約、全テーブル定義、伝言の重なり、全12ツールの入出力、レート制限）を確定。 |
+| 1.1 | 2026-12-19 | 決定15（顧客ツール実装時の補足）を反映。引数の検証はツール内で行う（4.1）、`today_totals` は★項目を常に全部返す（4.2）、文字列配列の各要素は100字まで・日付だけの `recorded_at` は拒否（4.3）。 |
+| 1.2 | 2026-12-19 | 決定16（`get_contact_guide` の用件別 `draft_items`、4.4）を反映。 |
+| 1.3 | 2026-12-19 | 決定17（`get_my_records` の期間指定の既定と境界、毎ページ返す項目、登録日の項目名、4.5）を反映。 |
+| 1.4 | 2026-12-19 | 決定18（停止中のワークスペースの顧客が使えるツール、4.1）を反映。 |
 
 ## **本書の位置づけ**
 
@@ -180,6 +184,8 @@ CREATE TABLE invites (
 | **エラーコード** | `VALIDATION_FAILED`（引数・JSON Schema不適合）、`LIMIT_EXCEEDED`（件数上限）、`NOT_FOUND`（存在しない・権限外。両者を区別しない）、`CONFIRM_INVALID`（確認トークンの期限切れ・引数不一致）、`CONFLICT`（版の衝突など）、`FORBIDDEN_ACTION`（スタッフがオーナー専用操作を実行など）、`RATE_LIMITED`（ツール単位の回数制限超過。`retry_after_sec` を付ける）。 |
 | **顧客の指定** | 事業者側ツールは `client_id` で顧客を指定する。名前からIDを得るため `list_clients_status` に名前の部分一致検索 `name_query` を設ける。 |
 | **ページング** | 一覧系は既定20件・最大100件（`limit`）。続きは戻り値の `next_cursor` を次の呼び出しの `cursor` に渡す。`cursor` は不透明な文字列（内部的には並び順キーをBase64化したもの）。 |
+| **引数の検証** | SDKにはどんな引数も受け取る広いスキーマを渡し、ツールの中で厳密なスキーマで検証する。引数の形の誤り（必須の欠落、型・件数・文字数の違反など）も `VALIDATION_FAILED` の共通形で返すため（SDKに弾かせると共通形にならない）。`tools/list` に出す引数の定義は、厳密なスキーマから作ったJSON Schemaを載せ、型・上限・必須・説明を省かない。 |
+| **停止中のワークスペース（顧客側）** | `workspaces.status = 'suspended'` の間、顧客側ツールは `NOT_FOUND` を返す。ただし `get_my_records` と `request_withdrawal` は停止中も使える（本人の開示と削除の求めに応えるため）。 |
 | **冪等性・2段階確認** | 書き込み系は任意引数 `idempotency_key`、確認が必要な操作は任意引数 `confirm_token` を持つ（基本設計4.3.4・4.3.6）。2段階確認の1回目はエラーではなく通常結果（`status: "confirmation_required"`、`preview`、`confirm_token`、`expires_at`）で返す。 |
 
 ## **4.2 get_daily_briefing（顧客・決定8）**
@@ -208,7 +214,7 @@ CREATE TABLE invites (
 * `instructions`: 指示の4層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。指導方針は新しい順・最大5件。
 * `direct_notes`: 有効な伝言を新しい順・最大5件。
 * `recent_logs`: 直近7日（ワークスペースの日付基準）の記録を新しい順・最大20件。`summary`・`category`・`condition_level`・`metrics` のみの簡潔な形。
-* `today_totals`: 今日の記録のうち、業種別スキーマで「1日で合計する項目」（4.3）に指定された数値の合計。サーバーは足し算のみ行う。
+* `today_totals`: 今日の記録のうち、業種別スキーマで「1日で合計する項目」（4.3）に指定された数値の合計。サーバーは足し算のみ行う。業種の★項目は記録がなくても常にすべて返し、値は0とする（例のfitnessでは `duration_min` も含まれる）。
 * 業種層SKILLは毎回全文を送る。業種層の本文は4,000文字以内とし、リポジトリのテストで超過を検出する。
 
 ## **4.3 record_daily_activity（顧客・決定9）**
@@ -218,7 +224,7 @@ CREATE TABLE invites (
 | 引数 | 型 | 必須 | 内容 |
 | :---- | :---- | :---- | :---- |
 | `entries` | array（1〜10件） | ○ | 記録の配列。1件でも不適合なら全件保存しない（D1の `batch` で一括INSERT）。 |
-| `entries[].recorded_at` | string（ISO 8601） | — | 出来事の日時。省略時は現在。タイムゾーンなしはワークスペースの時刻（1章）。未来日時（現在+1時間超）と30日より前は拒否。 |
+| `entries[].recorded_at` | string（ISO 8601） | — | 出来事の日時。省略時は現在。タイムゾーンなしはワークスペースの時刻（1章）。未来日時（現在+1時間超）と30日より前は拒否。日付だけ（例 `2026-12-19`）は時刻が分からないため拒否する。 |
 | `entries[].category` | string | ○ | 業種ごとの許可値（下表）。 |
 | `entries[].summary` | string（1〜1,000文字） | ○ | 顧客側AIが書く要約。 |
 | `entries[].metrics` | object | — | カテゴリごとのJSON Schema（下表）。項目はすべて任意。定義外の項目は拒否（`additionalProperties: false`）。 |
@@ -237,7 +243,8 @@ CREATE TABLE invites (
 | beauty_esthetic | `homecare` | `steps`（string[]・最大20件）、`products`（string[]・最大20件） |
 | beauty_esthetic | `skin` | `moisture_self`（1〜5の整数）、`concerns`（string[]・最大10件） |
 
-* スキーマはリポジトリ内に業種ごとのJSON Schemaファイルとして置き、`x-daily-sum: true` で★の項目を示す。数値は小数可（範囲内）、上記で「整数」としたもののみ整数。
+* スキーマはリポジトリ内に業種ごとのJSON Schemaファイル（`schemas/metrics/`）として置き、`x-daily-sum: true` で★の項目を示す。数値は小数可（範囲内）、上記で「整数」としたもののみ整数。
+* 文字列の配列（`body_parts`・`symptoms`・`steps`・`products`・`concerns`）の各要素と、`exercises[].name` は100字まで。
 
 **戻り値**
 
@@ -257,10 +264,20 @@ CREATE TABLE invites (
 * **戻り値**: `line_url`、`phone`（登録時のみ）、`reception_hours`（登録時のみ）、`provider_name`、`draft_items`（下書きに含める項目。例: `["氏名", "発生日時", "症状", "予約の希望"]`。`reason` に応じて出し分け）、`medical_first`（`reason = condition` のときのみ。「強い痛み・腫れ・しびれ・出血・呼吸の異常など医療が必要と思われる場合は、LINE連絡より先に受診を勧め、緊急時は119番通報を促すこと」）。
 * 受付時間内かどうかの判定はサーバーでは行わない（自由記述のため）。連絡文の下書きは顧客側AIが作成する。
 
+**用件別の `draft_items`（決定16）**
+
+| `reason` | `draft_items` |
+| :---- | :---- |
+| `reschedule`（予約の変更） | 氏名、現在の予約日時、変更後の希望日時（候補を複数） |
+| `condition`（体調・ケガ・肌トラブル） | 氏名、発生日時、症状（部位・痛みの程度・経過）、予約の希望 |
+| `other`（その他） | 氏名、用件 |
+
 ## **4.5 get_my_records（顧客・決定10）**
 
 * **引数**: `from` / `to`（任意。日付またはISO 8601）、`category`（任意）、`limit`（既定20・最大100）、`cursor`。読み取り専用。
 * **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針）、`logs`（新しい順。全項目）、`next_cursor`。
+* 期間（決定17）: `from` / `to` を両方省略した場合は全期間を返す（開示請求に応えるため。`get_client_detail` の既定30日とは揃えない）。`from` はその時点を含む。`to` は日付ならその日の終わりまで、日時ならその時刻（秒）までを含む。
+* `profile`・`consent`・`program`・`active_messages` は2ページ目以降も毎回返す。登録日の項目名は `registered_at`（`users.created_at`）。
 * 事業者メモ（`provider_note`）は返さない（基本設計6.5）。
 
 ## **4.6 request_withdrawal（顧客・決定10）**
@@ -389,3 +406,7 @@ CREATE TABLE invites (
 | 12 | 2026-12-19 | 事業者側の書き込み3ツール | 目標は部分更新（null で削除）、確認は目標・メニュー変更時のみ、業種別attributesは4.9の表、伝言は確認なし、招待URLは発行時に一度だけ表示。 |
 | 13 | 2026-12-19 | 契約終了・担当替え・スタッフ無効化 | 契約終了は2段階確認・通知なし（認可画面で表示）、担当替えは個別＋一括（from_provider_id）で2段階確認、スタッフ無効化はフェーズ1は運営者CLI。 |
 | 14 | 2026-12-19 | レート制限 | 5章の方式と値で確定（Workersレート制限バインディング、ユーザー×ツール単位、超過時はRATE_LIMITED＋待ち秒数）。 |
+| 15 | 2026-12-19 | 顧客ツール実装時の補足 | `today_totals` は★項目を常に全部返す（記録なしは0）、文字列配列の各要素と種目名は100字まで、日付だけの `recorded_at` は拒否、引数の検証はSDKに任せずツール内で行い `VALIDATION_FAILED` で返す（AIに見える引数定義は厳密なまま）。 |
+| 16 | 2026-12-19 | get_contact_guideの下書き項目 | 4.4の表で確定（予約変更・体調・その他の3通り）。 |
+| 17 | 2026-12-19 | get_my_recordsの補足 | 期間省略時は全期間、`to` は日付ならその日の終わりまで・日時ならその秒まで含む、プロフィール・同意・目標・伝言は毎ページ返す、登録日は `registered_at`。 |
+| 18 | 2026-12-19 | 停止中の店の顧客 | 店が停止中でも `get_my_records` と `request_withdrawal` は使える。他の顧客側ツールは `NOT_FOUND`。 |

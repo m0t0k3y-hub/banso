@@ -1,0 +1,192 @@
+import type { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import type { ClientProps } from "../auth/props";
+import { loadClientContext, metricsBetween } from "../data/client-data";
+import { categoriesOf, sumDailyTotals, validateEntryMetrics } from "../domains";
+import { uuidv7 } from "../lib/ids";
+import {
+  findStoredResult,
+  idempotencyKey,
+  isUniqueViolation,
+  storeStatements,
+} from "../lib/idempotency";
+import type { SchemaIssue } from "../lib/json-schema";
+import { addDays, localDate, msToIso, parseClientDateTime, startOfLocalDayMs } from "../lib/time";
+import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
+import { runTool } from "../lib/tool-log";
+import { toolError, toolOk } from "../lib/tool-result";
+
+/** docs/detailed-design.md 4.3 */
+export const TOOL_NAME = "record_daily_activity";
+
+/** 未来は現在+1時間まで、過去は30日前まで受け付ける */
+const MAX_FUTURE_MS = 60 * 60 * 1000;
+const MAX_PAST_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const URGENT_FOLLOW_UP =
+  "urgent の記録があります。get_contact_guide を呼び、担当事業者への連絡を案内してください。医療が必要と思われる場合は受診を先に勧めてください。";
+
+const entrySchema = z.object({
+  recorded_at: z
+    .string()
+    .optional()
+    .describe(
+      "出来事（食事・運動など）の日時。ISO 8601。省略時は現在。タイムゾーンがなければお店のタイムゾーンの時刻として扱う。",
+    ),
+  category: z
+    .string()
+    .describe(
+      "記録の種類。fitness: meal / exercise / body / condition、english: study / condition、beauty_esthetic: homecare / skin / condition",
+    ),
+  summary: z.string().min(1).max(1000).describe("会話の要約。担当事業者がカルテとして読む。"),
+  metrics: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe("カテゴリごとの数値・項目。項目はすべて任意で、定義外の項目は拒否される（業種層SKILLを参照）。"),
+  condition_level: z
+    .enum(["normal", "caution", "urgent"])
+    .describe("体調レベル。normal=問題なし、caution=軽い不調、urgent=痛み・ケガ・強いトラブルなど要対応。"),
+});
+
+/** 厳密な引数スキーマ。SDK には advertisedInputSchema で広げて渡し、ツールの中でこれで検証する。 */
+const inputSchema = z.object({
+  entries: z.array(entrySchema).min(1).max(10).describe("記録の配列（1〜10件）。1件でも不適合なら全件保存しない。"),
+  idempotency_key: z.uuid().optional().describe("再送時の二重登録を防ぐキー（UUID）。同じ操作の再送には同じ値を使う。"),
+});
+
+type Input = z.infer<typeof inputSchema>;
+
+const outputSchema = z.object({
+  saved: z.array(z.object({ id: z.string(), category: z.string(), recorded_at: z.string() })),
+  today_totals: z.record(z.string(), z.number()),
+  follow_up: z.string().optional(),
+});
+
+type Output = z.infer<typeof outputSchema>;
+
+export function registerRecordDailyActivity(server: McpServer, props: ClientProps, db: D1Database): void {
+  server.registerTool(
+    TOOL_NAME,
+    {
+      title: "日々の記録",
+      description:
+        "食事・運動・学習・ホームケア・体調などを記録する。summary には会話の要約を必ず書く。" +
+        "写真はサーバーに送らず、読み取った内容をテキストと数値で渡す。" +
+        "結果に follow_up があれば、その指示に従うこと。",
+      inputSchema: advertisedInputSchema(inputSchema),
+      outputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (args) =>
+      runTool(TOOL_NAME, props, async () => {
+        const input = parseToolInput(inputSchema, args);
+        return input.ok ? recordDailyActivity(db, props, input.data) : input.result;
+      }),
+  );
+}
+
+export async function recordDailyActivity(
+  db: D1Database,
+  props: ClientProps,
+  args: Input,
+  nowMs: number = Date.now(),
+) {
+  const ctx = await loadClientContext(db, props);
+  if (!ctx) {
+    return toolError({
+      code: "NOT_FOUND",
+      message: "アカウントが見つかりません。",
+      fixHint: "利用者に、お店へ問い合わせるよう案内してください。",
+    });
+  }
+
+  const key = await idempotencyKey(props.user_id, TOOL_NAME, args, nowMs);
+  const stored = await findStoredResult<Output>(db, key, props.user_id, nowMs);
+  if (stored) return toolOk(stored, savedMessage(stored));
+
+  // すべての記録を検証してから保存する（1件でも不適合なら0件）
+  const issues: SchemaIssue[] = [];
+  const rows = args.entries.map((entry, i) => {
+    const prefix = `entries[${i}]`;
+    let recordedMs = nowMs;
+    if (entry.recorded_at !== undefined) {
+      const parsed = parseClientDateTime(entry.recorded_at, ctx.timezone);
+      if (parsed === null) {
+        issues.push({ path: `${prefix}.recorded_at`, message: "ISO 8601 の日時（例 2026-12-19T12:30）にしてください" });
+      } else if (parsed > nowMs + MAX_FUTURE_MS) {
+        issues.push({ path: `${prefix}.recorded_at`, message: "未来の日時は記録できません" });
+      } else if (parsed < nowMs - MAX_PAST_MS) {
+        issues.push({ path: `${prefix}.recorded_at`, message: "30日より前の日時は記録できません" });
+      } else {
+        recordedMs = parsed;
+      }
+    }
+    issues.push(...validateEntryMetrics(ctx.domainType, entry.category, entry.metrics, prefix));
+    return { id: uuidv7(nowMs), recordedAt: msToIso(recordedMs), entry };
+  });
+
+  if (issues.length > 0) {
+    return toolError({
+      code: "VALIDATION_FAILED",
+      message: "記録の内容に不備があったため、保存しませんでした。",
+      fixHint: `次の項目を直して、全件をもう一度送ってください。${issues
+        .map((x) => `${x.path}: ${x.message}`)
+        .join(" / ")}（この業種のカテゴリ: ${categoriesOf(ctx.domainType).join(", ")}）`,
+      fields: [...new Set(issues.map((x) => x.path))],
+    });
+  }
+
+  // 今日の合計 = 保存済みの今日の記録 + 今回の記録のうち今日のもの
+  const today = localDate(nowMs, ctx.timezone);
+  const todayStart = msToIso(startOfLocalDayMs(today, ctx.timezone));
+  const tomorrowStart = msToIso(startOfLocalDayMs(addDays(today, 1), ctx.timezone));
+  const existing = await metricsBetween(db, props, todayStart, tomorrowStart);
+  const added = rows
+    .filter((r) => r.recordedAt >= todayStart && r.recordedAt < tomorrowStart)
+    .map((r) => r.entry.metrics);
+
+  const result: Output = {
+    saved: rows.map((r) => ({ id: r.id, category: r.entry.category, recorded_at: r.recordedAt })),
+    today_totals: sumDailyTotals(ctx.domainType, [...existing, ...added]),
+  };
+  if (args.entries.some((e) => e.condition_level === "urgent")) result.follow_up = URGENT_FOLLOW_UP;
+
+  const created = msToIso(nowMs);
+  const inserts = rows.map((r) =>
+    db
+      .prepare(
+        `INSERT INTO daily_logs (id, workspace_id, client_id, recorded_at, category, summary, metrics_json, condition_level, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        r.id,
+        props.workspace_id,
+        props.user_id,
+        r.recordedAt,
+        r.entry.category,
+        r.entry.summary,
+        r.entry.metrics === undefined ? null : JSON.stringify(r.entry.metrics),
+        r.entry.condition_level,
+        created,
+      ),
+  );
+
+  try {
+    await db.batch([...inserts, ...storeStatements(db, key, props.user_id, TOOL_NAME, result, nowMs)]);
+  } catch (error) {
+    // 同じキーの同時再送: 先に保存された結果を返す
+    if (isUniqueViolation(error)) {
+      const raced = await findStoredResult<Output>(db, key, props.user_id, nowMs);
+      if (raced) return toolOk(raced, savedMessage(raced));
+    }
+    throw error;
+  }
+
+  return toolOk(result, savedMessage(result));
+}
+
+function savedMessage(result: Output): string {
+  const lines = [`${result.saved.length}件を記録しました。`];
+  if (result.follow_up) lines.push(result.follow_up);
+  return lines.join("\n");
+}

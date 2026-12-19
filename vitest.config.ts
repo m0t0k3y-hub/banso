@@ -9,6 +9,7 @@ export default defineConfig({
         // テストでは開発用認証を有効にし、マイグレーションを適用できるよう渡す
         bindings: {
           DEV_AUTH: "true",
+          CONFIRM_TOKEN_SECRET: "test-secret-test-secret-test-secret",
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
       },

@@ -6,12 +6,12 @@ import { SERVER_VERSION } from "../version";
 /**
  * 事業者用 MCP サーバー（POST /mcp/provider）。リクエストごとに新しいインスタンスを作る（ステートレス）。
  */
-export function createProviderServer(props: ProviderProps): McpServer {
+export function createProviderServer(props: ProviderProps, env: Env): McpServer {
   const server = new McpServer(
     { name: "banso-provider", version: SERVER_VERSION },
     { instructions: commonSkills.provider.text, capabilities: { tools: { listChanged: false } } },
   );
-  registerProviderTools(server, props);
+  registerProviderTools(server, props, env);
   return server;
 }
 
@@ -28,4 +28,4 @@ export function createProviderServer(props: ProviderProps): McpServer {
  * TODO: end_client_contract（4.12）
  * TODO: reassign_client（4.13・オーナーのみ）
  */
-function registerProviderTools(_server: McpServer, _props: ProviderProps): void {}
+function registerProviderTools(_server: McpServer, _props: ProviderProps, _env: Env): void {}

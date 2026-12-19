@@ -18,7 +18,8 @@
   - 権限外・存在しないは区別せず `NOT_FOUND`。
 - **列単位の秘匿**: 顧客用エンドポイントのSQLは `provider_note` を SELECT しない（`SELECT *` を使わない）。
 - **ツール結果**: `src/lib/tool-result.ts` の `toolOk` / `toolError` で返す（structuredContent＋text、エラーは `error_code` / `message` / `fix_hint` / `fields`）。各ツールに `outputSchema` と注釈（`readOnlyHint` / `destructiveHint`）を付ける。
-- **書き込み系**: `idempotency_key` で冪等化。確認が必要な操作は2段階呼び出し（1回目は通常結果で `status: "confirmation_required"`＋HMAC署名の `confirm_token`）。MRTR（`input_required`）と elicitation は使わない。
+- **引数の検証**: SDKには `advertisedInputSchema(厳密なスキーマ)` を渡し、ツールの中で `parseToolInput` で検証する（`src/lib/tool-input.ts`）。SDKに弾かせると `VALIDATION_FAILED` の共通形にならないため。業種別の `metrics` / `attributes` は `schemas/` のJSON Schemaで検証する（`src/domains.ts`）。
+- **書き込み系**: `idempotency_key` で冪等化。確認が必要な操作は2段階呼び出し（1回目は通常結果で `status: "confirmation_required"`＋HMAC署名の `confirm_token`。`src/lib/confirm-token.ts`、鍵は `CONFIRM_TOKEN_SECRET`）。MRTR（`input_required`）と elicitation は使わない。
 - **日時とID**: 保存はUTCのISO 8601（`nowIso()`）、IDはUUIDv7（`uuidv7()`）。「今日」は `workspaces.timezone` で判定する。
 - **ログ**: 記録してよいのはツール名・結果ステータス・処理時間・エラー種別・ハッシュ化したID だけ。引数・`summary`・`metrics`・props・`confirm_token` は `console.log` にも出さない。
 - **D1の複数書き込み**は `DB.batch()` でまとめ、全件成功か0件にする。
@@ -44,6 +45,7 @@
 
 ## まだ無いもの（次に作る順）
 
-1. 顧客ツール `get_daily_briefing` / `record_daily_activity` と業種別JSON Schema（`x-daily-sum`）
-2. OAuth（`@cloudflare/workers-oauth-provider`、LINE / Googleログイン、招待受諾、同意画面）。完成したら `src/auth/dev-auth.ts` と `DEV_AUTH` を削除する
-3. 残りのツール、レート制限バインディング、Cron（冪等キー24時間・退会30日後の物理削除）、運営者CLI
+顧客側の5ツールは実装済み。事業者側の7ツールは未実装。
+
+1. OAuth（`@cloudflare/workers-oauth-provider`、LINE / Googleログイン、招待受諾、同意画面）。`src/auth/revoke.ts` の `revokeUserGrants` は呼び出し口だけなので、KVの失効をつなぐ。完成したら `src/auth/dev-auth.ts` と `DEV_AUTH` を削除する
+2. 事業者ツール、レート制限バインディング、Cron（冪等キー24時間・退会30日後の物理削除）、運営者CLI

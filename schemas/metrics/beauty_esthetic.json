@@ -1,0 +1,21 @@
+{
+  "$comment": "beauty_esthetic の metrics（docs/detailed-design.md 4.3）。condition は common.json。",
+  "categories": {
+    "homecare": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "steps": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 100 } },
+        "products": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 100 } }
+      }
+    },
+    "skin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "moisture_self": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "concerns": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 100 } }
+      }
+    }
+  }
+}

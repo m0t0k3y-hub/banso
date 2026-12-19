@@ -1,4 +1,5 @@
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
+import { env } from "cloudflare:workers";
 import { type ClientProps, type ProviderProps, parseAuthProps } from "../auth/props";
 import { createClientServer } from "./client-server";
 import { createProviderServer } from "./provider-server";
@@ -22,11 +23,11 @@ const commonOptions = {
 } as const;
 
 export const clientMcpHandler = createMcpHandler(
-  () => createClientServer(requireProps("client") as ClientProps),
+  () => createClientServer(requireProps("client") as ClientProps, env),
   { ...commonOptions, route: "/mcp/client" },
 );
 
 export const providerMcpHandler = createMcpHandler(
-  () => createProviderServer(requireProps("provider") as ProviderProps),
+  () => createProviderServer(requireProps("provider") as ProviderProps, env),
   { ...commonOptions, route: "/mcp/provider" },
 );

@@ -94,3 +94,38 @@ export function mcpLegacyInitialize(path: string, userId: string): Promise<Respo
     }),
   );
 }
+
+/** 同じワークスペースに顧客をもう1人作る */
+export async function addClient(workspaceId: string, providerId: string, displayName = "鈴木 一郎"): Promise<string> {
+  const now = nowIso();
+  const clientId = uuidv7();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO users (id, workspace_id, role, idp, idp_sub, display_name, consented_at, consent_version, created_at, updated_at) VALUES (?, ?, 'client', 'line', ?, ?, ?, 'v1', ?, ?)",
+    ).bind(clientId, workspaceId, `line-${clientId}`, displayName, now, now, now),
+    env.DB.prepare(
+      "INSERT INTO client_profiles (client_id, workspace_id, assigned_provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    ).bind(clientId, workspaceId, providerId, now, now),
+  ]);
+  return clientId;
+}
+
+export interface ToolCallResult<T = Record<string, unknown>> {
+  isError?: boolean;
+  structuredContent: T;
+  content: { type: string; text: string }[];
+}
+
+/** tools/call を送り、ツール結果を返す（HTTP 200 であることも確かめる） */
+export async function callTool<T = Record<string, unknown>>(
+  path: string,
+  userId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<ToolCallResult<T>> {
+  const res = await mcpModern(path, userId, "tools/call", { name, arguments: args }, name);
+  if (res.status !== 200) throw new Error(`tools/call ${name} returned HTTP ${res.status}: ${await res.text()}`);
+  const body = (await res.json()) as { result?: ToolCallResult<T>; error?: unknown };
+  if (!body.result) throw new Error(`tools/call ${name} returned JSON-RPC error: ${JSON.stringify(body.error)}`);
+  return body.result;
+}
