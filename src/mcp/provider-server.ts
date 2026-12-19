@@ -1,17 +1,24 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { ProviderProps } from "../auth/props";
 import { commonSkills } from "../skills";
+import { registerCreateInvite } from "../tools/create_invite";
+import { registerEndClientContract } from "../tools/end_client_contract";
+import { registerGetClientDetail } from "../tools/get_client_detail";
+import { registerListClientsStatus } from "../tools/list_clients_status";
+import { registerReassignClient } from "../tools/reassign_client";
+import { registerSetTimedMessage } from "../tools/set_timed_message";
+import { registerUpdateClientProgram } from "../tools/update_client_program";
 import { SERVER_VERSION } from "../version";
 
 /**
  * 事業者用 MCP サーバー（POST /mcp/provider）。リクエストごとに新しいインスタンスを作る（ステートレス）。
  */
-export function createProviderServer(props: ProviderProps): McpServer {
+export function createProviderServer(props: ProviderProps, env: Env): McpServer {
   const server = new McpServer(
     { name: "banso-provider", version: SERVER_VERSION },
     { instructions: commonSkills.provider.text, capabilities: { tools: { listChanged: false } } },
   );
-  registerProviderTools(server, props);
+  registerProviderTools(server, props, env);
   return server;
 }
 
@@ -19,13 +26,13 @@ export function createProviderServer(props: ProviderProps): McpServer {
  * 事業者用ツール（docs/detailed-design.md 4.7〜4.13）。登録順 = tools/list の順。
  * スコープ: staff は `assigned_provider_id = props.user_id`、owner は `workspace_id = props.workspace_id` のみ（docs/basic-design.md 6.1）。
  * provider_role は props からのみ取得する。
- *
- * TODO: list_clients_status（4.7）
- * TODO: get_client_detail（4.8）
- * TODO: update_client_program（4.9）
- * TODO: set_timed_message（4.10）
- * TODO: create_invite（4.11）
- * TODO: end_client_contract（4.12）
- * TODO: reassign_client（4.13・オーナーのみ）
  */
-function registerProviderTools(_server: McpServer, _props: ProviderProps): void {}
+function registerProviderTools(server: McpServer, props: ProviderProps, env: Env): void {
+  registerListClientsStatus(server, props, env.DB);
+  registerGetClientDetail(server, props, env.DB);
+  registerUpdateClientProgram(server, props, env);
+  registerSetTimedMessage(server, props, env.DB);
+  registerCreateInvite(server, props, env.DB);
+  registerEndClientContract(server, props, env);
+  registerReassignClient(server, props, env);
+}

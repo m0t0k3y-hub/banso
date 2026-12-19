@@ -18,16 +18,25 @@
   - 権限外・存在しないは区別せず `NOT_FOUND`。
 - **列単位の秘匿**: 顧客用エンドポイントのSQLは `provider_note` を SELECT しない（`SELECT *` を使わない）。
 - **ツール結果**: `src/lib/tool-result.ts` の `toolOk` / `toolError` で返す（structuredContent＋text、エラーは `error_code` / `message` / `fix_hint` / `fields`）。各ツールに `outputSchema` と注釈（`readOnlyHint` / `destructiveHint`）を付ける。
-- **書き込み系**: `idempotency_key` で冪等化。確認が必要な操作は2段階呼び出し（1回目は通常結果で `status: "confirmation_required"`＋HMAC署名の `confirm_token`）。MRTR（`input_required`）と elicitation は使わない。
+- **引数の検証**: SDKには `advertisedInputSchema(厳密なスキーマ)` を渡し、ツールの中で `parseToolInput` で検証する（`src/lib/tool-input.ts`）。SDKに弾かせると `VALIDATION_FAILED` の共通形にならないため。業種別の `metrics` / `attributes` は `schemas/` のJSON Schemaで検証する（`src/domains.ts`）。
+- **書き込み系**: `idempotency_key` で冪等化。確認が必要な操作は2段階呼び出し（1回目は通常結果で `status: "confirmation_required"`＋HMAC署名の `confirm_token`。`src/lib/confirm-token.ts`、鍵は `CONFIRM_TOKEN_SECRET`）。MRTR（`input_required`）と elicitation は使わない。
+- **事業者側の書き込み**: 2段階確認は `src/tools/two-step.ts` を使い、確認文の前提になった状態（目標の版、対象顧客の集合など）を `state` に入れる。自動の冪等キーは「同じ内容をもう一度行う」正当な操作まで再送とみなすので、「この値にする」だけの操作には使わない。業務の書き込みと結果の保存は `commitWithResult`（`src/lib/idempotency.ts`）でまとめる。
 - **日時とID**: 保存はUTCのISO 8601（`nowIso()`）、IDはUUIDv7（`uuidv7()`）。「今日」は `workspaces.timezone` で判定する。
 - **ログ**: 記録してよいのはツール名・結果ステータス・処理時間・エラー種別・ハッシュ化したID だけ。引数・`summary`・`metrics`・props・`confirm_token` は `console.log` にも出さない。
 - **D1の複数書き込み**は `DB.batch()` でまとめ、全件成功か0件にする。
 
 ## 構成
 
-- `src/index.ts`: Honoルーター。認証 → ロール突合（不一致は403）→ MCPハンドラー。
+- `src/index.ts`: Honoルーター。トークン検証（`OAuthResourceServer`。別エンドポイント向けのトークンは401）→ ロール突合（不一致は403）→ MCPハンドラー。
+- `src/auth/`: 認可サーバー（`server.ts`）、接続許可・IdPログイン・招待受諾・健康情報の同意の画面（`routes.ts` / `pages.ts`）、LINE / Google（`idp.ts`）。認可の途中状態はライブラリの `beginConsent` / `beginUpstream` を使い、招待とログイン後の同意だけ `transaction.ts` を使う。どちらもKVに10分だけ置く。
+- 同意文は `src/auth/consent.ts`。文面を変えたら必ず `CONSENT_VERSION` を変える（旧版の顧客に再同意を求めるため）。
 - `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
+- `src/data/`: D1のクエリ。事業者側は必ず `provider-data.ts` の `clientScope`（オーナー＝店の全顧客、スタッフ＝担当だけ）を通す。顧客1人を扱うツールは、先に `findClient` で権限を確かめ、以降は返ってきた `ref` だけを使う。
+- `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
+- `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
+- `src/cron.ts`: 1時間ごとの掃除と、退会30日後の物理削除。`users` を参照する列を足すときは、削除の順番（CASCADE か、先に消すか）もここで決める。
+- `src/lib/monitor.ts` / `src/alerts.ts`: 監視と運営者へのメール通知。件数を D1 の `ops_counters` に1時間単位で数え、Cron が条件を超えたものだけ送る。メールと件数には、利用者や店を表す情報を入れない。
 - `skills/`: SKILL本文。`common/` は `server/discover` の instructions、`domains/` は `get_daily_briefing` で配る業種層（4,000字以内、テストで検査）。front matter の `version` を上げてから変更する。
 - `migrations/`: D1マイグレーション。既存ファイルは書き換えず、変更は新しい番号のファイルで追加する。
 
@@ -38,12 +47,14 @@
 
 - テストは `@cloudflare/vitest-plugin` で workerd 上で動き、マイグレーションは毎回適用される。ツールを足したら `test/helpers.ts` の `mcpModern()` で `tools/call` を送るテストを書く（権限外アクセスが `NOT_FOUND` になるケースを必ず含める）。
 - 完了の目安: `pnpm test` と `pnpm typecheck` が通ること。
-- ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。認証は `X-Dev-User-Id: <users.id>` ヘッダーで代用する（`DEV_AUTH=true` のときだけ有効）。
-- テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。本番のカスタムドメインでは `allowedHostnames` を設定する。
+- ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。ログインまで試すには、`.dev.vars` に LINE / Google の開発用の資格情報を入れ、`pnpm ops workspace:create` で招待を発行する。
+- テストの認証は `test/helpers.ts` の `accessToken()`（本物のトークンを発行する）。IdPへの通信は `test/oauth.test.ts` の `mockIdp()` で差し替える。
+- テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。許可するホストは `PUBLIC_ORIGIN` から決まる。
+- ログイン前の画面へ何度も送るテストは `CF-Connecting-IP` に `randomIp()` を付ける（付けないと全テストが同じIPとして数えられ、429になる）。Cron は `pnpm dev --test-scheduled` で起動し、`/__scheduled` を開くと手元で動く。
 - `agents` は `@modelcontextprotocol/server` の特定版を peer に要求する。どちらかを上げるときは `pnpm view agents peerDependencies` で揃える版を確認する。
 
 ## まだ無いもの（次に作る順）
 
-1. 顧客ツール `get_daily_briefing` / `record_daily_activity` と業種別JSON Schema（`x-daily-sum`）
-2. OAuth（`@cloudflare/workers-oauth-provider`、LINE / Googleログイン、招待受諾、同意画面）。完成したら `src/auth/dev-auth.ts` と `DEV_AUTH` を削除する
-3. 残りのツール、レート制限バインディング、Cron（冪等キー24時間・退会30日後の物理削除）、運営者CLI
+全12ツール（顧客側5・事業者側7）は実装済み。
+
+フェーズ1の実装は一通り済み。公開前に、同意文の専門家確認、本番の設定（`README.md`「デプロイ前の設定」）、実機での LINE / Google ログイン確認が要る。

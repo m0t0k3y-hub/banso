@@ -6,9 +6,16 @@ export default defineConfig({
     cloudflareTest(async () => ({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
-        // テストでは開発用認証を有効にし、マイグレーションを適用できるよう渡す
+        // IdP の資格情報は架空の値（IdP への通信はテスト内で差し替える）
         bindings: {
-          DEV_AUTH: "true",
+          PUBLIC_ORIGIN: "http://localhost",
+          LINE_CHANNEL_ID: "test-line-id",
+          LINE_CHANNEL_SECRET: "test-line-secret",
+          GOOGLE_CLIENT_ID: "test-google-id",
+          GOOGLE_CLIENT_SECRET: "test-google-secret",
+          CONFIRM_TOKEN_SECRET: "test-secret-test-secret-test-secret",
+          ALERT_EMAIL_FROM: "alerts@example.com",
+          ALERT_EMAIL_TO: "operator@example.com",
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
       },

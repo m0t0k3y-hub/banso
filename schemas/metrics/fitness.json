@@ -1,0 +1,48 @@
+{
+  "$comment": "fitness の metrics（docs/detailed-design.md 4.3）。condition は common.json。x-daily-sum: true の項目は today_totals で1日合計し、x-daily-latest: true の項目はカルテの推移でその日の最新値を使う。",
+  "categories": {
+    "meal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "meal_type": { "enum": ["breakfast", "lunch", "dinner", "snack"] },
+        "menu": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 100 } },
+        "kcal": { "type": "number", "minimum": 0, "maximum": 5000, "x-daily-sum": true },
+        "protein_g": { "type": "number", "minimum": 0, "maximum": 500, "x-daily-sum": true },
+        "fat_g": { "type": "number", "minimum": 0, "maximum": 500, "x-daily-sum": true },
+        "carb_g": { "type": "number", "minimum": 0, "maximum": 500, "x-daily-sum": true }
+      }
+    },
+    "exercise": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exercises": {
+          "type": "array",
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "sets": { "type": "number", "minimum": 1, "maximum": 50 },
+              "reps": { "type": "number", "minimum": 1, "maximum": 1000 },
+              "weight_kg": { "type": "number", "minimum": 0, "maximum": 500 },
+              "duration_min": { "type": "number", "minimum": 0, "maximum": 600 }
+            }
+          }
+        },
+        "duration_min": { "type": "number", "minimum": 0, "maximum": 600, "x-daily-sum": true }
+      }
+    },
+    "body": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "weight_kg": { "type": "number", "minimum": 20, "maximum": 300, "x-daily-latest": true },
+        "body_fat_pct": { "type": "number", "minimum": 1, "maximum": 70, "x-daily-latest": true }
+      }
+    }
+  }
+}

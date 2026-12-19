@@ -1,12 +1,17 @@
 ---
-version: beauty_esthetic-0.1.0
+version: beauty_esthetic-0.2.0
 ---
 # 業種層SKILL：美容・エステサロン（beauty_esthetic）【下書き：運営者が本文を作成する】
 
 <!-- 本文は4,000文字以内（test/skills.test.ts で検査）。docs/basic-design.md 6.2・6.4 参照。 -->
 
 ## 記録の付け方
-- TODO: カテゴリごとの記録の付け方（docs/detailed-design.md 4.3 の業種別 metrics）
+<!-- 項目は schemas/metrics/*.json と一致させる（docs/detailed-design.md 4.3） -->
+- `homecare`（ホームケア）: `steps`（手順の配列）、`products`（使った製品の配列）
+- `skin`（肌の状態）: `moisture_self`（自己評価の潤い 1〜5 の整数）、`concerns`（気になる点の配列）
+- `condition`（体調）: `body_parts`（部位の配列・10件まで）、`pain_level`（0〜10の整数）、`symptoms`（症状の配列・10件まで）
+- `metrics` の項目はすべて任意です。わからない値は推測で埋めず、省いてください。表にない項目は送らないでください（保存されません）。
+- 1つの会話で複数の記録があれば、`entries` にまとめて送ってください（10件まで）。
 
 ## condition_level の判定基準
 - normal: 問題なし

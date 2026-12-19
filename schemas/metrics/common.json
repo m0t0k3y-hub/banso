@@ -1,0 +1,14 @@
+{
+  "$comment": "全業種共通の metrics（docs/detailed-design.md 4.3）。x-daily-sum: true の項目は today_totals で1日合計する。",
+  "categories": {
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "body_parts": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 100 } },
+        "pain_level": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "symptoms": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 100 } }
+      }
+    }
+  }
+}

@@ -1,5 +1,8 @@
 import { exports } from "cloudflare:workers";
 import { env } from "cloudflare:workers";
+import { base64url } from "../src/auth/idp";
+import { authorizationServer } from "../src/auth/server";
+import { findUserById, toAuthProps } from "../src/data/users";
 import { uuidv7 } from "../src/lib/ids";
 import { nowIso } from "../src/lib/time";
 
@@ -32,11 +35,80 @@ export async function seed(): Promise<Seed> {
   return { workspaceId, ownerId, clientId };
 }
 
+const CODE_VERIFIER = "test-verifier-test-verifier-test-verifier-test";
+const REDIRECT_URI = "https://ai.example/callback";
+const tokens = new Map<string, string>();
+
+/** MCP クライアントを登録し、許可済みの認可コードを作る（画面を通る流れは oauth.test.ts で確かめる） */
+export async function grantCode(path: string, userId: string): Promise<{ clientId: string; code: string }> {
+  const oauth = authorizationServer.getOAuthApi(env);
+  const client = await oauth.createClient({
+    clientName: "テスト用AI",
+    redirectUris: [REDIRECT_URI],
+    tokenEndpointAuthMethod: "none",
+  });
+  const { redirectTo } = await oauth.completeAuthorization({
+    request: {
+      responseType: "code",
+      clientId: client.clientId,
+      redirectUri: REDIRECT_URI,
+      scope: [],
+      state: "s",
+      codeChallenge: await s256(CODE_VERIFIER),
+      codeChallengeMethod: "S256",
+      resource: `http://localhost${path}`,
+    },
+    userId,
+    metadata: {},
+    scope: [],
+    props: toAuthProps((await findUserById(env.DB, userId))!),
+  });
+  return { clientId: client.clientId, code: new URL(redirectTo).searchParams.get("code")! };
+}
+
+export function postToken(params: Record<string, string>): Promise<Response> {
+  return exports.default.fetch(
+    new Request("http://localhost/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Host: "localhost" },
+      body: new URLSearchParams(params).toString(),
+    }),
+  );
+}
+
+export function exchangeCode(clientId: string, code: string, verifier = CODE_VERIFIER): Promise<Response> {
+  return postToken({
+    grant_type: "authorization_code",
+    client_id: clientId,
+    code,
+    redirect_uri: REDIRECT_URI,
+    code_verifier: verifier,
+  });
+}
+
+/** path のエンドポイント用のアクセストークン。利用者ごとに使い回す */
+export async function accessToken(path: string, userId: string): Promise<string> {
+  const key = `${path} ${userId}`;
+  let token = tokens.get(key);
+  if (!token) {
+    const { clientId, code } = await grantCode(path, userId);
+    const res = await exchangeCode(clientId, code);
+    if (res.status !== 200) throw new Error(`token request failed: ${await res.text()}`);
+    token = ((await res.json()) as { access_token: string }).access_token;
+    tokens.set(key, token);
+  }
+  return token;
+}
+
+export async function s256(value: string): Promise<string> {
+  return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
+}
+
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
 export const LEGACY_PROTOCOL_VERSION = "2025-11-25";
 
 /** 2026-07-28 版（ステートレス）の JSON-RPC リクエストを1回送る */
-export function mcpModern(
+export async function mcpModern(
   path: string,
   userId: string | null,
   method: string,
@@ -51,7 +123,7 @@ export function mcpModern(
     Host: "localhost",
   };
   if (name) headers["Mcp-Name"] = name;
-  if (userId) headers["X-Dev-User-Id"] = userId;
+  if (userId) headers.Authorization = `Bearer ${await accessToken(path, userId)}`;
   const body = {
     jsonrpc: "2.0",
     id: 1,
@@ -71,14 +143,14 @@ export function mcpModern(
 }
 
 /** 2025-11-25 以前のクライアント（initialize）を想定したリクエスト */
-export function mcpLegacyInitialize(path: string, userId: string): Promise<Response> {
+export async function mcpLegacyInitialize(path: string, userId: string): Promise<Response> {
   return exports.default.fetch(
     new Request(`http://localhost${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        "X-Dev-User-Id": userId,
+        Authorization: `Bearer ${await accessToken(path, userId)}`,
         Host: "localhost",
       },
       body: JSON.stringify({
@@ -93,4 +165,44 @@ export function mcpLegacyInitialize(path: string, userId: string): Promise<Respo
       }),
     }),
   );
+}
+
+/** 同じワークスペースに顧客をもう1人作る */
+export async function addClient(workspaceId: string, providerId: string, displayName = "鈴木 一郎"): Promise<string> {
+  const now = nowIso();
+  const clientId = uuidv7();
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO users (id, workspace_id, role, idp, idp_sub, display_name, consented_at, consent_version, created_at, updated_at) VALUES (?, ?, 'client', 'line', ?, ?, ?, 'v1', ?, ?)",
+    ).bind(clientId, workspaceId, `line-${clientId}`, displayName, now, now, now),
+    env.DB.prepare(
+      "INSERT INTO client_profiles (client_id, workspace_id, assigned_provider_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    ).bind(clientId, workspaceId, providerId, now, now),
+  ]);
+  return clientId;
+}
+
+export interface ToolCallResult<T = Record<string, unknown>> {
+  isError?: boolean;
+  structuredContent: T;
+  content: { type: string; text: string }[];
+}
+
+/** tools/call を送り、ツール結果を返す（HTTP 200 であることも確かめる） */
+export async function callTool<T = Record<string, unknown>>(
+  path: string,
+  userId: string,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<ToolCallResult<T>> {
+  const res = await mcpModern(path, userId, "tools/call", { name, arguments: args }, name);
+  if (res.status !== 200) throw new Error(`tools/call ${name} returned HTTP ${res.status}: ${await res.text()}`);
+  const body = (await res.json()) as { result?: ToolCallResult<T>; error?: unknown };
+  if (!body.result) throw new Error(`tools/call ${name} returned JSON-RPC error: ${JSON.stringify(body.error)}`);
+  return body.result;
+}
+
+/** IP アドレス単位のレート制限に、ほかのテストの分で当たらないようにする */
+export function randomIp(): string {
+  return `10.${[...crypto.getRandomValues(new Uint8Array(3))].join(".")}`;
 }

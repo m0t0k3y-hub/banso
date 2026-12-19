@@ -1,0 +1,16 @@
+{
+  "$comment": "english の metrics（docs/detailed-design.md 4.3）。condition は common.json。x-daily-sum: true の項目は today_totals で1日合計する。",
+  "categories": {
+    "study": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "study_min": { "type": "number", "minimum": 0, "maximum": 600, "x-daily-sum": true },
+        "activity": {
+          "enum": ["vocabulary", "grammar", "listening", "speaking", "reading", "writing", "shadowing", "other"]
+        },
+        "words_learned": { "type": "number", "minimum": 0, "maximum": 1000, "x-daily-sum": true }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$comment": "beauty_esthetic の目標値・属性（docs/detailed-design.md 4.9）。顧客にも渡る。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "skin_type": { "type": "string", "maxLength": 50 },
+      "current_regimen": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 100 } },
+      "recent_treatment": { "type": "string", "maxLength": 100 },
+      "recent_treatment_date": { "type": "string", "format": "date" },
+      "allergies": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 100 } }
+    }
+  }
+}
