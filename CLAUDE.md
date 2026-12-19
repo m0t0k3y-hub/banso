@@ -46,7 +46,7 @@
 - インストール時のビルドスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で許可したものだけ動く。`ERR_PNPM_IGNORED_BUILDS` が出たら、そのパッケージにビルドが必要かを確かめてから `allowBuilds` に足す。
 
 - テストは `@cloudflare/vitest-plugin` で workerd 上で動き、マイグレーションは毎回適用される。ツールを足したら `test/helpers.ts` の `mcpModern()` で `tools/call` を送るテストを書く（権限外アクセスが `NOT_FOUND` になるケースを必ず含める）。
-- 完了の目安: `pnpm test` と `pnpm typecheck` が通ること。
+- 完了の目安: `pnpm test` と `pnpm typecheck` が通ること。PR と `main` では GitHub Actions（`.github/workflows/ci.yml`）が同じものを流す。
 - ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。ログインまで試すには、`.dev.vars` に LINE / Google の開発用の資格情報を入れ、`pnpm ops workspace:create` で招待を発行する。
 - テストの認証は `test/helpers.ts` の `accessToken()`（本物のトークンを発行する）。IdPへの通信は `test/oauth.test.ts` の `mockIdp()` で差し替える。
 - テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。許可するホストは `PUBLIC_ORIGIN` から決まる。
