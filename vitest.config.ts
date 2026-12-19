@@ -14,6 +14,8 @@ export default defineConfig({
           GOOGLE_CLIENT_ID: "test-google-id",
           GOOGLE_CLIENT_SECRET: "test-google-secret",
           CONFIRM_TOKEN_SECRET: "test-secret-test-secret-test-secret",
+          ALERT_EMAIL_FROM: "alerts@example.com",
+          ALERT_EMAIL_TO: "operator@example.com",
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
       },

@@ -2,6 +2,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { env } from "cloudflare:workers";
 import type { AuthProps } from "../auth/props";
 import { sha256Hex } from "./idempotency";
+import { count } from "./monitor";
 import { limitTool, type ToolName } from "./rate-limit";
 
 /**
@@ -30,6 +31,8 @@ export async function runTool(
     errorType = error instanceof Error ? error.name : "unknown";
     throw error;
   } finally {
+    count("tool_call");
+    if (status === "exception") count("error");
     const [user, workspace] = await Promise.all([hashId(props.user_id), hashId(props.workspace_id)]);
     const line = { event: "tool_call", tool, status, error_type: errorType, duration_ms: Date.now() - started, user, workspace };
     if (status === "exception") console.error(JSON.stringify(line));

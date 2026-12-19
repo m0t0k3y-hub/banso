@@ -48,11 +48,16 @@
     // ログイン前の画面とクライアント登録（IPごと）
     { "name": "RATE_LOGIN", "namespace_id": "1007", "simple": { "limit": 30, "period": 60 } },
     // /oauth/token（IPごと。AIアプリのサーバーから届くため多めにする）
-    { "name": "RATE_TOKEN", "namespace_id": "1008", "simple": { "limit": 600, "period": 60 } }
+    { "name": "RATE_TOKEN", "namespace_id": "1008", "simple": { "limit": 600, "period": 60 } },
+    // 監視のために記録する認証失敗の件数（攻撃を受けたときに D1 への書き込みを抑える）
+    { "name": "RATE_MONITOR", "namespace_id": "1009", "simple": { "limit": 20, "period": 60 } }
   ],
 
   // 期限切れデータの掃除と、退会から30日後の物理削除（src/cron.ts）。毎時0分
   "triggers": { "crons": ["0 * * * *"] },
+
+  // 運営者への通知メール（src/alerts.ts）。差出人と宛先は ALERT_EMAIL_FROM / ALERT_EMAIL_TO で登録する
+  "send_email": [{ "name": "ALERT_EMAIL" }],
 
   "vars": {
     // 公開 URL のオリジン。OAuth の issuer・トークンの宛先・IdP のコールバック URL がここから決まる。

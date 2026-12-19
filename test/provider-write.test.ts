@@ -196,6 +196,10 @@ describe("set_timed_message（docs/detailed-design.md 4.10・3章）", () => {
     const until = new Date(Date.now() + 2 * 24 * 60 * MIN).toISOString();
     const r = await callTool<Any>("/mcp/provider", s.ownerId, "set_timed_message", note({ valid_until: until }));
     expect(r.structuredContent).toMatchObject({ status: "created", active_counts: { direct_note: 1, ai_guidance: 0 } });
+    // WSL2 では時計が数秒戻ることがあり、直後は「開始前」になりうるので、開始を1分前にずらす
+    await env.DB.prepare("UPDATE timed_messages SET valid_from = ? WHERE id = ?")
+      .bind(msToIso(Date.now() - MIN), r.structuredContent.message.id)
+      .run();
     const notes = async () => (await callTool<Any>("/mcp/client", s.clientId, "get_daily_briefing")).structuredContent.direct_notes;
     expect(await notes()).toMatchObject([{ text: "膝に注意" }]);
     const revoked = await callTool<Any>("/mcp/provider", s.ownerId, "set_timed_message", {

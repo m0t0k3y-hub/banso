@@ -8,3 +8,6 @@ LINE_CHANNEL_SECRET=
 # Google Cloud の OAuth クライアント（ウェブ）。リダイレクトURI: http://localhost:8787/callback/google
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
+# 運営者への通知メールの差出人と宛先。手元では実際には送られない
+ALERT_EMAIL_FROM=alerts@banso.example.com
+ALERT_EMAIL_TO=operator@banso.example.com

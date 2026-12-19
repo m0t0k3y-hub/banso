@@ -1,3 +1,4 @@
+import { notifyOperator } from "./alerts";
 import { authorizationServer } from "./auth/server";
 import { revokeUserGrants } from "./auth/revoke";
 import { DELETION_GRACE_MS } from "./data/deactivate-client";
@@ -9,7 +10,8 @@ const MAX_CLIENTS_PER_RUN = 100;
 const PURGE_CURSOR_KEY = "banso-purge-cursor";
 
 /**
- * 定期処理（1時間ごと）。どれかが失敗しても残りは続け、最後にまとめて例外にして Cron の実行を失敗として残す。
+ * 定期処理（1時間ごと）。どれかが失敗しても残りは続け、運営者にメールで知らせたうえで、
+ * 最後にまとめて例外にして Cron の実行を失敗として残す。
  * 途中で止まっても、次の回に同じ条件でやり直せる。
  */
 export async function runScheduledJobs(env: Env, nowMs: number): Promise<void> {
@@ -20,7 +22,7 @@ export async function runScheduledJobs(env: Env, nowMs: number): Promise<void> {
     purge_oauth: () => purgeOAuth(env),
   };
   const failed: string[] = [];
-  for (const [job, run] of Object.entries(jobs)) {
+  const runJob = async (job: string, run: () => Promise<number>) => {
     const started = Date.now();
     try {
       const count = await run();
@@ -30,7 +32,9 @@ export async function runScheduledJobs(env: Env, nowMs: number): Promise<void> {
       const errorType = error instanceof Error ? error.name : "unknown";
       console.error(JSON.stringify({ event: "cron", job, status: "exception", error_type: errorType, duration_ms: Date.now() - started }));
     }
-  }
+  };
+  for (const [job, run] of Object.entries(jobs)) await runJob(job, run);
+  await runJob("notify_operator", () => notifyOperator(env, nowMs, [...failed]));
   if (failed.length > 0) throw new Error(`cron jobs failed: ${failed.join(", ")}`);
 }
 

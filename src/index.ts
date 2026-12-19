@@ -5,6 +5,7 @@ import { authRoutes } from "./auth/routes";
 import { authorizationServer, ORIGIN, RESOURCES } from "./auth/server";
 import { messagePage } from "./auth/pages";
 import { runScheduledJobs } from "./cron";
+import { countResponse } from "./lib/monitor";
 import { RETRY_AFTER_SEC, withinIpLimit, withinUserLimit } from "./lib/rate-limit";
 import { clientMcpHandler, providerMcpHandler } from "./mcp/handlers";
 
@@ -64,6 +65,10 @@ function tooManyRequests(): Response {
 }
 
 export default {
-  fetch: app.fetch,
+  async fetch(request, env, ctx) {
+    const response = await app.fetch(request, env, ctx);
+    countResponse(request, response.status);
+    return response;
+  },
   scheduled: (controller, env) => runScheduledJobs(env, controller.scheduledTime),
 } satisfies ExportedHandler<Env>;
