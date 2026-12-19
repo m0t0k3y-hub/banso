@@ -25,6 +25,7 @@ pnpm test
 1. `wrangler.jsonc` の `PUBLIC_ORIGIN`、D1 の `database_id`、KV（`OAUTH_KV`）の `id` を本番の値にする。
 2. LINE Developers のLINEログインチャネルにコールバックURL `<PUBLIC_ORIGIN>/callback/line`、Google Cloud の OAuth クライアントにリダイレクトURI `<PUBLIC_ORIGIN>/callback/google` を登録する。
 3. `pnpm exec wrangler secret put <名前>` で `CONFIRM_TOKEN_SECRET`・`LINE_CHANNEL_ID`・`LINE_CHANNEL_SECRET`・`GOOGLE_CLIENT_ID`・`GOOGLE_CLIENT_SECRET` を登録する。
+4. `wrangler.jsonc` の `ratelimits` の `namespace_id` が、同じ Cloudflare アカウントのほかの Worker と重なっていないか確かめる（重なるとカウンタを共有する）。
 
 ## 運営者CLI
 

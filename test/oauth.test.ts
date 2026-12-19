@@ -5,7 +5,7 @@ import { revokeUserGrants } from "../src/auth/revoke";
 import { authorizationServer } from "../src/auth/server";
 import { inviteTokenHash } from "../src/data/invites";
 import { msToIso, nowIso } from "../src/lib/time";
-import { accessToken, exchangeCode, grantCode, mcpModern, postToken, type Seed, s256, seed } from "./helpers";
+import { accessToken, exchangeCode, grantCode, mcpModern, postToken, randomIp, type Seed, s256, seed } from "./helpers";
 
 const ORIGIN = "http://localhost";
 const APP_REDIRECT = "https://ai.example/callback";
@@ -15,9 +15,10 @@ const DAY = 24 * 60 * 60 * 1000;
 /** Cookie を持ち回るブラウザ役 */
 class Browser {
   readonly cookies = new Map<string, string>();
+  readonly ip = randomIp();
 
   async send(url: string, init: { form?: Record<string, string>; headers?: Record<string, string> } = {}) {
-    const headers: Record<string, string> = { Host: "localhost", ...init.headers };
+    const headers: Record<string, string> = { Host: "localhost", "CF-Connecting-IP": this.ip, ...init.headers };
     if (this.cookies.size) headers.Cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ");
     if (init.form) {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
@@ -84,7 +85,7 @@ async function registerApp(clientName = "テスト用AI"): Promise<string> {
   const res = await exports.default.fetch(
     new Request(`${ORIGIN}/oauth/register`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Host: "localhost" },
+      headers: { "Content-Type": "application/json", Host: "localhost", "CF-Connecting-IP": randomIp() },
       body: JSON.stringify({ client_name: clientName, redirect_uris: [APP_REDIRECT], token_endpoint_auth_method: "none" }),
     }),
   );
@@ -452,7 +453,8 @@ describe("招待の受諾", () => {
     await new Browser().send(`/invite/${token}`);
     expect((await inviteRow(token)).used_at).toBeNull();
 
-    const expired = await invite("client", { expiresMs: Date.now() - 1000 });
+    // WSL2 では時計が数秒戻ることがあるので、期限は余裕をもって過去にする
+    const expired = await invite("client", { expiresMs: Date.now() - 60_000 });
     for (const t of [expired, "no-such-token"]) {
       expect((await new Browser().send(`/invite/${t}`)).status).toBe(410);
       expect((await new Browser().send(`/invite/${t}`, { form: {} })).status).toBe(410);

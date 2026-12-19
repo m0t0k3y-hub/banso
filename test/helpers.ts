@@ -201,3 +201,8 @@ export async function callTool<T = Record<string, unknown>>(
   if (!body.result) throw new Error(`tools/call ${name} returned JSON-RPC error: ${JSON.stringify(body.error)}`);
   return body.result;
 }
+
+/** IP アドレス単位のレート制限に、ほかのテストの分で当たらないようにする */
+export function randomIp(): string {
+  return `10.${[...crypto.getRandomValues(new Uint8Array(3))].join(".")}`;
+}

@@ -31,6 +31,29 @@
     }
   ],
 
+  // 60秒あたりの上限（docs/detailed-design.md 5章）。namespace_id はアカウント内で重ならない番号にする
+  "ratelimits": [
+    // 閲覧ツール（ツールごと）
+    { "name": "RATE_READ", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } },
+    // record_daily_activity / set_timed_message
+    { "name": "RATE_RECORD", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } },
+    // update_client_program
+    { "name": "RATE_PROGRAM", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } },
+    // create_invite
+    { "name": "RATE_INVITE", "namespace_id": "1004", "simple": { "limit": 10, "period": 60 } },
+    // 退会・契約終了・担当替え
+    { "name": "RATE_CRITICAL", "namespace_id": "1005", "simple": { "limit": 5, "period": 60 } },
+    // 1利用者の全リクエスト
+    { "name": "RATE_USER", "namespace_id": "1006", "simple": { "limit": 120, "period": 60 } },
+    // ログイン前の画面とクライアント登録（IPごと）
+    { "name": "RATE_LOGIN", "namespace_id": "1007", "simple": { "limit": 30, "period": 60 } },
+    // /oauth/token（IPごと。AIアプリのサーバーから届くため多めにする）
+    { "name": "RATE_TOKEN", "namespace_id": "1008", "simple": { "limit": 600, "period": 60 } }
+  ],
+
+  // 期限切れデータの掃除と、退会から30日後の物理削除（src/cron.ts）。毎時0分
+  "triggers": { "crons": ["0 * * * *"] },
+
   "vars": {
     // 公開 URL のオリジン。OAuth の issuer・トークンの宛先・IdP のコールバック URL がここから決まる。
     // デプロイ前に本番のドメインへ置き換える（変えると発行済みのトークンは使えなくなる）。

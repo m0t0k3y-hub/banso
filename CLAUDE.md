@@ -34,6 +34,8 @@
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
 - `src/data/`: D1のクエリ。事業者側は必ず `provider-data.ts` の `clientScope`（オーナー＝店の全顧客、スタッフ＝担当だけ）を通す。顧客1人を扱うツールは、先に `findClient` で権限を確かめ、以降は返ってきた `ref` だけを使う。
 - `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
+- `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
+- `src/cron.ts`: 1時間ごとの掃除と、退会30日後の物理削除。`users` を参照する列を足すときは、削除の順番（CASCADE か、先に消すか）もここで決める。
 - `skills/`: SKILL本文。`common/` は `server/discover` の instructions、`domains/` は `get_daily_briefing` で配る業種層（4,000字以内、テストで検査）。front matter の `version` を上げてから変更する。
 - `migrations/`: D1マイグレーション。既存ファイルは書き換えず、変更は新しい番号のファイルで追加する。
 
@@ -47,10 +49,11 @@
 - ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。ログインまで試すには、`.dev.vars` に LINE / Google の開発用の資格情報を入れ、`pnpm ops workspace:create` で招待を発行する。
 - テストの認証は `test/helpers.ts` の `accessToken()`（本物のトークンを発行する）。IdPへの通信は `test/oauth.test.ts` の `mockIdp()` で差し替える。
 - テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。許可するホストは `PUBLIC_ORIGIN` から決まる。
+- ログイン前の画面へ何度も送るテストは `CF-Connecting-IP` に `randomIp()` を付ける（付けないと全テストが同じIPとして数えられ、429になる）。Cron は `pnpm dev --test-scheduled` で起動し、`/__scheduled` を開くと手元で動く。
 - `agents` は `@modelcontextprotocol/server` の特定版を peer に要求する。どちらかを上げるときは `pnpm view agents peerDependencies` で揃える版を確認する。
 
 ## まだ無いもの（次に作る順）
 
 全12ツール（顧客側5・事業者側7）は実装済み。
 
-1. レート制限バインディング（`/oauth/register` などの認可側も含めて検討）、Cron（冪等キー24時間・退会30日後の物理削除・`purgeExpiredData`）
+1. 運営者へのメール通知（基本設計6.7。Cron の失敗、エラー率の上昇、認証失敗の急増）。方法は未決。

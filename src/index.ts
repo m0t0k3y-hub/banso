@@ -3,6 +3,9 @@ import { Hono } from "hono";
 import { type AuthProps, parseAuthProps } from "./auth/props";
 import { authRoutes } from "./auth/routes";
 import { authorizationServer, ORIGIN, RESOURCES } from "./auth/server";
+import { messagePage } from "./auth/pages";
+import { runScheduledJobs } from "./cron";
+import { RETRY_AFTER_SEC, withinIpLimit, withinUserLimit } from "./lib/rate-limit";
 import { clientMcpHandler, providerMcpHandler } from "./mcp/handlers";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -23,8 +26,10 @@ for (const { role, handler } of mcpRoutes) {
     resourceMetadata: { resource: RESOURCES[role], authorization_servers: [ORIGIN] },
     validateToken: (env) => (resource, token) => authorizationServer.validateToken(resource, token, env),
     handler: {
-      fetch(request, env, ctx) {
-        if (parseAuthProps(ctx.props)?.role !== role) return Response.json({ error: "forbidden" }, { status: 403 });
+      async fetch(request, env, ctx) {
+        const props = parseAuthProps(ctx.props);
+        if (props?.role !== role) return Response.json({ error: "forbidden" }, { status: 403 });
+        if (!(await withinUserLimit(env, props.user_id))) return tooManyRequests();
         return handler(request, env, ctx);
       },
     },
@@ -35,6 +40,18 @@ for (const { role, handler } of mcpRoutes) {
   }
 }
 
+// ログイン前のリクエストは IP アドレス単位で制限する（docs/detailed-design.md 5章）
+for (const route of ["/oauth/*", "/authorize", "/callback/*", "/invite/*", "/consent"]) {
+  app.use(route, async (c, next) => {
+    if (await withinIpLimit(c.env, c.req.raw)) return next();
+    if (route === "/oauth/*") return tooManyRequests();
+    return messagePage("アクセスが集中しています", "1分ほど待ってから、もう一度お試しください。", {
+      status: 429,
+      headers: new Headers({ "Retry-After": String(RETRY_AFTER_SEC) }),
+    });
+  });
+}
+
 // 認可サーバーのメタデータ・トークン・クライアント登録はライブラリが応答する
 for (const route of ["/.well-known/oauth-authorization-server", "/oauth/*"]) {
   app.all(route, (c) => authorizationServer.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext));
@@ -42,4 +59,11 @@ for (const route of ["/.well-known/oauth-authorization-server", "/oauth/*"]) {
 
 app.route("/", authRoutes);
 
-export default app;
+function tooManyRequests(): Response {
+  return Response.json({ error: "too_many_requests" }, { status: 429, headers: { "Retry-After": String(RETRY_AFTER_SEC) } });
+}
+
+export default {
+  fetch: app.fetch,
+  scheduled: (controller, env) => runScheduledJobs(env, controller.scheduledTime),
+} satisfies ExportedHandler<Env>;

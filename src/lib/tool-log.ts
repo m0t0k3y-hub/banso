@@ -1,14 +1,16 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { env } from "cloudflare:workers";
 import type { AuthProps } from "../auth/props";
 import { sha256Hex } from "./idempotency";
+import { limitTool, type ToolName } from "./rate-limit";
 
 /**
- * ツール呼び出しを実行し、許可された項目だけをログに出す（docs/basic-design.md 6.7）。
+ * レート制限を確かめてからツール呼び出しを実行し、許可された項目だけをログに出す（docs/basic-design.md 6.7）。
  * 記録するのはツール名・結果ステータス・処理時間・エラー種別・ハッシュ化した ID だけ。
  * 引数・結果の中身・props は出さない。
  */
 export async function runTool(
-  tool: string,
+  tool: ToolName,
   props: AuthProps,
   fn: () => Promise<CallToolResult>,
 ): Promise<CallToolResult> {
@@ -16,7 +18,7 @@ export async function runTool(
   let status = "ok";
   let errorType: string | undefined;
   try {
-    const result = await fn();
+    const result = (await limitTool(env, tool, props.user_id)) ?? (await fn());
     if (result.isError) {
       status = "error";
       const code = (result.structuredContent as { error_code?: unknown } | undefined)?.error_code;
