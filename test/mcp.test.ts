@@ -1,7 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { commonSkills } from "../src/skills";
-import { mcpLegacyInitialize, mcpModern, type Seed, seed } from "./helpers";
+import { accessToken, mcpLegacyInitialize, mcpModern, type Seed, seed } from "./helpers";
 
 let s: Seed;
 beforeEach(async () => {
@@ -20,7 +20,7 @@ describe("ルーティングと認証", () => {
     expect(res.headers.get("WWW-Authenticate")).toContain("Bearer");
   });
 
-  it("顧客トークンで /mcp/provider は 403、事業者トークンで /mcp/client も 403", async () => {
+  it("エンドポイントとロールが合わないトークンは 403", async () => {
     expect((await mcpModern("/mcp/provider", s.clientId, "server/discover")).status).toBe(403);
     expect((await mcpModern("/mcp/client", s.ownerId, "server/discover")).status).toBe(403);
   });
@@ -68,7 +68,9 @@ describe("旧クライアント（2025-11-25 以前）", () => {
 
   it("GET は 405", async () => {
     const res = await exports.default.fetch(
-      new Request("http://localhost/mcp/client", { headers: { "X-Dev-User-Id": s.clientId, Host: "localhost" } }),
+      new Request("http://localhost/mcp/client", {
+        headers: { Authorization: `Bearer ${await accessToken("/mcp/client", s.clientId)}`, Host: "localhost" },
+      }),
     );
     expect(res.status).toBe(405);
   });

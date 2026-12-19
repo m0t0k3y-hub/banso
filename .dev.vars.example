@@ -1,4 +1,10 @@
 # ローカル開発用。`cp .dev.vars.example .dev.vars` で使う（.dev.vars はコミットしない）
-DEV_AUTH=true
+PUBLIC_ORIGIN=http://localhost:8787
 # confirm_token（2段階確認）の署名鍵。本番は `pnpm exec wrangler secret put CONFIRM_TOKEN_SECRET` で別の値を登録する（例: openssl rand -hex 32）
 CONFIRM_TOKEN_SECRET=local-dev-only-secret-do-not-use-in-production
+# LINE Developers のLINEログインチャネル。コールバックURL: http://localhost:8787/callback/line
+LINE_CHANNEL_ID=
+LINE_CHANNEL_SECRET=
+# Google Cloud の OAuth クライアント（ウェブ）。リダイレクトURI: http://localhost:8787/callback/google
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=

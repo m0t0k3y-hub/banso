@@ -26,7 +26,9 @@
 
 ## 構成
 
-- `src/index.ts`: Honoルーター。認証 → ロール突合（不一致は403）→ MCPハンドラー。
+- `src/index.ts`: Honoルーター。トークン検証（`OAuthResourceServer`。別エンドポイント向けのトークンは401）→ ロール突合（不一致は403）→ MCPハンドラー。
+- `src/auth/`: 認可サーバー（`server.ts`）、接続許可・IdPログイン・招待受諾・健康情報の同意の画面（`routes.ts` / `pages.ts`）、LINE / Google（`idp.ts`）。認可の途中状態はライブラリの `beginConsent` / `beginUpstream` を使い、招待とログイン後の同意だけ `transaction.ts` を使う。どちらもKVに10分だけ置く。
+- 同意文は `src/auth/consent.ts`。文面を変えたら必ず `CONSENT_VERSION` を変える（旧版の顧客に再同意を求めるため）。
 - `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
 - `skills/`: SKILL本文。`common/` は `server/discover` の instructions、`domains/` は `get_daily_briefing` で配る業種層（4,000字以内、テストで検査）。front matter の `version` を上げてから変更する。
@@ -39,13 +41,14 @@
 
 - テストは `@cloudflare/vitest-plugin` で workerd 上で動き、マイグレーションは毎回適用される。ツールを足したら `test/helpers.ts` の `mcpModern()` で `tools/call` を送るテストを書く（権限外アクセスが `NOT_FOUND` になるケースを必ず含める）。
 - 完了の目安: `pnpm test` と `pnpm typecheck` が通ること。
-- ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。認証は `X-Dev-User-Id: <users.id>` ヘッダーで代用する（`DEV_AUTH=true` のときだけ有効）。
-- テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。本番のカスタムドメインでは `allowedHostnames` を設定する。
+- ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。ログインまで試すには、`.dev.vars` に LINE / Google の開発用の資格情報を入れ、招待を D1 に作る。
+- テストの認証は `test/helpers.ts` の `accessToken()`（本物のトークンを発行する）。IdPへの通信は `test/oauth.test.ts` の `mockIdp()` で差し替える。
+- テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。許可するホストは `PUBLIC_ORIGIN` から決まる。
 - `agents` は `@modelcontextprotocol/server` の特定版を peer に要求する。どちらかを上げるときは `pnpm view agents peerDependencies` で揃える版を確認する。
 
 ## まだ無いもの（次に作る順）
 
 顧客側の5ツールは実装済み。事業者側の7ツールは未実装。
 
-1. OAuth（`@cloudflare/workers-oauth-provider`、LINE / Googleログイン、招待受諾、同意画面）。`src/auth/revoke.ts` の `revokeUserGrants` は呼び出し口だけなので、KVの失効をつなぐ。完成したら `src/auth/dev-auth.ts` と `DEV_AUTH` を削除する
-2. 事業者ツール、レート制限バインディング、Cron（冪等キー24時間・退会30日後の物理削除）、運営者CLI
+1. 運営者CLI（ワークスペース作成とオーナー招待の発行。これが無いと最初の利用者を登録できない）
+2. 事業者ツール、レート制限バインディング（`/oauth/register` などの認可側も含めて検討）、Cron（冪等キー24時間・退会30日後の物理削除・`purgeExpiredData`）
