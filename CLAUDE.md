@@ -1,0 +1,46 @@
+# BansoMCP 実装ルール
+
+顧客用と事業者用の2つのMCPエンドポイントを持つ、Cloudflare Workers + D1 のステートレスMCPサーバー。顧客・事業者はChatGPT / Claudeから接続する。
+
+## 設計書（実装の正）
+
+- `docs/detailed-design.md`: テーブル定義・全12ツールの入出力・エラー形式・伝言の重なり・レート制限。**ツールを実装・変更する前に該当節を読む。**
+- `docs/basic-design.md`: 方式・権限・データ分離・同意と削除・ログ。認証、2段階確認、冪等性、Cronに触れる前に読む。
+- 両者が食い違うときは詳細設計書が優先。設計書に書かれていない判断が必要になったら、実装で決めずに Moto に確認し、決まったら設計書（`docs/`）も更新する。
+
+## 守るべき決まり
+
+- **ステートレス**: リクエストごとにMCPサーバーをファクトリで生成する。Durable Objects・`McpAgent`・`Mcp-Session-Id`・モジュールスコープの可変状態は使わない。業務状態はD1、認可状態はKVだけに置く。
+- **サーバーはLLMを呼ばない**: 要約・助言・連絡文はすべて利用者側AIが作る。サーバーは構造化データの入出力とSKILL配信だけ。
+- **認可は props だけで決める**: `user_id` / `workspace_id` / `role` / `provider_role` はトークンの props（`getMcpAuthContext()`）から取り、ツール引数では受け取らない。
+  - 顧客: 全クエリに `workspace_id = ? AND client_id = ?`（props の値）。
+  - スタッフ: `assigned_provider_id = props.user_id`。オーナー: `workspace_id = props.workspace_id`。
+  - 権限外・存在しないは区別せず `NOT_FOUND`。
+- **列単位の秘匿**: 顧客用エンドポイントのSQLは `provider_note` を SELECT しない（`SELECT *` を使わない）。
+- **ツール結果**: `src/lib/tool-result.ts` の `toolOk` / `toolError` で返す（structuredContent＋text、エラーは `error_code` / `message` / `fix_hint` / `fields`）。各ツールに `outputSchema` と注釈（`readOnlyHint` / `destructiveHint`）を付ける。
+- **書き込み系**: `idempotency_key` で冪等化。確認が必要な操作は2段階呼び出し（1回目は通常結果で `status: "confirmation_required"`＋HMAC署名の `confirm_token`）。MRTR（`input_required`）と elicitation は使わない。
+- **日時とID**: 保存はUTCのISO 8601（`nowIso()`）、IDはUUIDv7（`uuidv7()`）。「今日」は `workspaces.timezone` で判定する。
+- **ログ**: 記録してよいのはツール名・結果ステータス・処理時間・エラー種別・ハッシュ化したID だけ。引数・`summary`・`metrics`・props・`confirm_token` は `console.log` にも出さない。
+- **D1の複数書き込み**は `DB.batch()` でまとめ、全件成功か0件にする。
+
+## 構成
+
+- `src/index.ts`: Honoルーター。認証 → ロール突合（不一致は403）→ MCPハンドラー。
+- `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
+- `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
+- `skills/`: SKILL本文。`common/` は `server/discover` の instructions、`domains/` は `get_daily_briefing` で配る業種層（4,000字以内、テストで検査）。front matter の `version` を上げてから変更する。
+- `migrations/`: D1マイグレーション。既存ファイルは書き換えず、変更は新しい番号のファイルで追加する。
+
+## 開発とテスト
+
+- テストは `@cloudflare/vitest-plugin` で workerd 上で動き、マイグレーションは毎回適用される。ツールを足したら `test/helpers.ts` の `mcpModern()` で `tools/call` を送るテストを書く（権限外アクセスが `NOT_FOUND` になるケースを必ず含める）。
+- 完了の目安: `npm test` と `npm run typecheck` が通ること。
+- ローカル: `cp .dev.vars.example .dev.vars` → `npm run db:migrate:local` → `npm run dev`。認証は `X-Dev-User-Id: <users.id>` ヘッダーで代用する（`DEV_AUTH=true` のときだけ有効）。
+- テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。本番のカスタムドメインでは `allowedHostnames` を設定する。
+- `agents` は `@modelcontextprotocol/server` の特定版を peer に要求する。どちらかを上げるときは `npm view agents peerDependencies` で揃える版を確認する。
+
+## まだ無いもの（次に作る順）
+
+1. 顧客ツール `get_daily_briefing` / `record_daily_activity` と業種別JSON Schema（`x-daily-sum`）
+2. OAuth（`@cloudflare/workers-oauth-provider`、LINE / Googleログイン、招待受諾、同意画面）。完成したら `src/auth/dev-auth.ts` と `DEV_AUTH` を削除する
+3. 残りのツール、レート制限バインディング、Cron（冪等キー24時間・退会30日後の物理削除）、運営者CLI

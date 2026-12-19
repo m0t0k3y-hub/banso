@@ -1,0 +1,2 @@
+# ローカル開発用。`cp .dev.vars.example .dev.vars` で使う（.dev.vars はコミットしない）
+DEV_AUTH=true
