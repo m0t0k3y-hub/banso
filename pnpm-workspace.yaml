@@ -1,0 +1,5 @@
+# esbuild と workerd はインストール時にネイティブバイナリを用意するため、ビルドスクリプトを許可する
+allowBuilds:
+  esbuild: true
+  workerd: true
+  core-js-pure: false
