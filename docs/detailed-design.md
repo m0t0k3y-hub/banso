@@ -1,0 +1,391 @@
+# **デュアルMCP型 顧客コミュニケーションシステム 詳細設計書**
+
+## **改訂履歴**
+
+| 版 | 日付 | 改訂内容 |
+| :---- | :---- | :---- |
+| 0.1 | 2026-12-19 | 作成開始。基本設計書v1.2の8章「詳細設計への持ち越し事項」を質問形式で順に確定し、本書に反映する。 |
+| 1.0 | 2026-12-19 | 決定1〜14を反映し、実装に直結する事項（共通規約、全テーブル定義、伝言の重なり、全12ツールの入出力、レート制限）を確定。 |
+
+## **本書の位置づけ**
+
+基本設計書v1.2（`デュアルMCP型 顧客コミュニケーションシステム 基本設計書.md`）を前提に、実装（Claude Codeでリポジトリ `m0t0k3y-hub/banso` に実装）に直結する事項を確定する。基本設計書と食い違う場合は本書を優先する。
+
+# **1. 共通規約**
+
+| 項目 | 規約 |
+| :---- | :---- |
+| **ID** | 全テーブルの主キーはUUIDv7（`TEXT`）。作成順に並び、推測されにくい。連番IDは使わない。 |
+| **日時の保存** | すべてUTCのISO 8601文字列（例 `2026-12-19T13:20:00Z`）で `TEXT` 列に保存する。 |
+| **「今日」の区切り** | ワークスペースごとのタイムゾーン（`workspaces.timezone`、既定 `Asia/Tokyo`）で判定する。「今日の伝言」「未記録日数」などはこの時刻で計算する。 |
+| **AIから受け取る日時** | `recorded_at` 等はタイムゾーン付きならUTCに変換、タイムゾーンなしならワークスペースのタイムゾーンの時刻として解釈してからUTCで保存する。 |
+
+# **2. テーブル定義**
+
+D1は外部キー制約が既定で有効。全テーブルに `created_at` / `updated_at`（UTC ISO 8601）を持たせ、`updated_at` はアプリ側で更新する。
+
+## **2.1 表示名の扱い（決定2）**
+
+* 顧客・スタッフ事業者の正式な表示名（`users.display_name`）は、招待時に事業者が入力した名前とする（`create_invite` の必須引数 `display_name`）。オーナーは運営者CLIで招待時に入力する。
+* IdP（LINE / Google）の表示名は `users.idp_display_name` に参考情報として保存するだけで、一覧・カルテ・顧客側AIの呼びかけには使わない。
+* 顧客の表示名は事業者が `update_client_program` で変更できる。
+* このため `invites` に `display_name TEXT NOT NULL` 列を追加する（基本設計書4.4.2の定義を修正）。
+
+## **2.2 workspaces / users / client_profiles（決定3）**
+
+```sql
+CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    domain_type TEXT NOT NULL CHECK (domain_type IN ('fitness', 'english', 'beauty_esthetic')),
+    timezone TEXT NOT NULL DEFAULT 'Asia/Tokyo',
+    line_url TEXT NOT NULL,              -- 公式LINEのURL（6.6）
+    phone TEXT,                          -- 任意
+    reception_hours TEXT,                -- 任意。例「平日10:00-19:00」
+    skill_addendum TEXT CHECK (skill_addendum IS NULL OR length(skill_addendum) <= 2000),
+    inactivity_alert_days INTEGER NOT NULL DEFAULT 3,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE users (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    role TEXT NOT NULL CHECK (role IN ('client', 'provider')),
+    provider_role TEXT CHECK (provider_role IN ('owner', 'staff')),
+    idp TEXT NOT NULL CHECK (idp IN ('line', 'google')),
+    idp_sub TEXT NOT NULL,
+    display_name TEXT NOT NULL,          -- 招待時に事業者が入力した名前
+    idp_display_name TEXT,               -- 参考情報
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deactivated')),
+    deactivated_at TEXT,
+    consented_at TEXT,                   -- 顧客のみ（6.3）
+    consent_version TEXT,                -- 顧客のみ
+    deactivated_by TEXT REFERENCES users(id),  -- 退会は本人、契約終了は事業者（4.6・4.12）
+    deactivation_reason TEXT,            -- 任意・500字まで
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (idp, idp_sub),               -- 1つのIdPアカウントは1ワークスペース・1ロール（フェーズ1）
+    CHECK ((role = 'client' AND provider_role IS NULL AND idp = 'line')
+        OR (role = 'provider' AND provider_role IS NOT NULL AND idp = 'google'))
+);
+CREATE INDEX idx_users_workspace ON users (workspace_id, role, status);
+
+CREATE TABLE client_profiles (
+    client_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    assigned_provider_id TEXT NOT NULL REFERENCES users(id),
+    provider_note TEXT,                  -- 事業者メモ。顧客用エンドポイントでは選択しない（6.5）
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_client_profiles_provider ON client_profiles (workspace_id, assigned_provider_id);
+```
+
+* 目標値・業種別の属性（`attributes_json`）は `programs` に置く（2.3）。`client_profiles` は担当と事業者メモだけを持つ。
+* 最終記録日時は `daily_logs` の索引から都度算出し、キャッシュ列は持たない。
+* スタッフ事業者が退職した場合は `users.status = 'deactivated'` にするだけで物理削除しない（過去の記録・担当履歴の参照先を残すため）。担当顧客が残っている事業者は無効化できず、先に `reassign_client` で付け替える。
+
+## **2.3 programs（決定4：追記型の版管理）**
+
+目標値・指導方針は更新のたびに新しい版を1行追加し、最新版を現在の目標とする。上書き・削除はしない（顧客の物理削除時のみCASCADEで消える）。
+
+```sql
+CREATE TABLE programs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    client_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,            -- 顧客ごとに1から連番
+    attributes_json TEXT NOT NULL,       -- 業種別JSON Schemaで検証する目標値・属性（顧客にも渡る）
+    plan_text TEXT,                      -- 指導メニュー・方針の本文（顧客にも渡る）
+    changed_by TEXT NOT NULL REFERENCES users(id),
+    change_reason TEXT,                  -- 任意
+    created_at TEXT NOT NULL,
+    UNIQUE (client_id, version)
+);
+```
+
+* 現在の目標 = `client_id` ごとに `version` が最大の行。
+* `get_daily_briefing` は最新版のみ返す。`get_client_detail` は最新版と直近の変更履歴（版ごとの変更点）を返す。
+* `update_client_program` の2段階確認（基本設計4.3.6）の1回目では「現在の値 → 新しい値」をプレビューする。
+* 同時更新で `version` が衝突した場合は `UNIQUE` 制約違反となり、エラーを返して最新版から取り直させる。
+* 顧客招待の受諾時に、空の `attributes_json`（`{}`）で版1を作成する。
+
+## **2.4 timed_messages（決定5・6）**
+
+```sql
+CREATE TABLE timed_messages (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    client_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('direct_note', 'ai_guidance')),
+    body TEXT NOT NULL CHECK (length(body) <= 500),
+    valid_from TEXT NOT NULL,
+    valid_until TEXT NOT NULL,           -- 必須。登録時点から最長90日先（アプリで検証）
+    created_by TEXT NOT NULL REFERENCES users(id),
+    revoked_at TEXT,                     -- 取り消し日時。行は消さない
+    revoked_by TEXT REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    CHECK (valid_from < valid_until)
+);
+CREATE INDEX idx_timed_messages_client ON timed_messages (workspace_id, client_id, kind, valid_until);
+```
+
+* **取り消し（決定6）**: `set_timed_message` の `action` を `create` / `revoke` とし、`revoke` は伝言IDを指定して `revoked_at` / `revoked_by` を記録する。修正は「取り消し＋新規登録」で行い、編集機能は作らない。有効な伝言の一覧は `get_client_detail` が伝言IDつきで返す。
+* **全顧客向けのお知らせ**: フェーズ1では作らない（公式LINEの一斉配信を使う）。要望があればオーナー限定機能として追加する。
+
+## **2.5 invites（基本設計4.4.2からの修正）**
+
+基本設計書の定義に `display_name`（決定2）と `created_at` を追加する。
+
+```sql
+CREATE TABLE invites (
+    token_hash TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    role TEXT NOT NULL CHECK (role IN ('client', 'provider')),
+    provider_role TEXT CHECK (provider_role IN ('owner', 'staff')),
+    display_name TEXT NOT NULL,
+    assigned_provider_id TEXT REFERENCES users(id),
+    created_by TEXT REFERENCES users(id),  -- 運営者CLI発行時はNULL
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    used_by TEXT REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+```
+
+`daily_logs`（基本設計6.4）と `idempotency_keys`（基本設計4.3.4）は基本設計書の定義を使い、日時列の型のみ `TEXT`（UTC ISO 8601）に読み替える。`daily_logs.client_id` と `idempotency_keys.user_id` には `ON DELETE CASCADE` を付ける。
+
+# **3. 伝言・指導方針が重なった場合の扱い（決定5）**
+
+伝言（`direct_note`）と指導方針（`ai_guidance`）は別々の行として `timed_messages` に保存する。テーブル定義は取り消し方法の決定後に2.4へ記載する。
+
+| 項目 | 規則 |
+| :---- | :---- |
+| **重なり** | 有効期間内（`valid_from <= 現在 < valid_until`、取り消し済みを除く）のものはすべて有効。`get_daily_briefing` は種類ごとに登録日時の降順で返す。 |
+| **食い違い** | 指導方針どうしが矛盾する場合は新しいほうを優先するよう顧客用SKILL（共通層）に明記する。ただし安全ルールを緩める指示は新しくても無効（基本設計6.2）。 |
+| **上限** | 1顧客あたり、同時に有効なものは種類ごとに5件まで。6件目の登録は `isError: true` で拒否し、「古いものを取り消すか期限を短くしてください」と返して事業者側AIに整理させる。将来開始予定のものも、期間が重なる時点の件数で判定する。 |
+| **本文** | 1件500文字まで。 |
+| **期間** | `valid_until` は必須で、登録時点から最長90日先まで。`valid_from` を省略した場合は登録時点から。 |
+
+# **4. ツールの入出力スキーマ**
+
+## **4.1 全ツール共通の規約（決定7）**
+
+| 項目 | 規約 |
+| :---- | :---- |
+| **戻り値** | 各ツールに `outputSchema` を定義し、`structuredContent` で返す。構造化データを読まないクライアント向けに、同じ内容を短い日本語の説明＋JSONの `text` コンテンツでも返す。 |
+| **エラー** | `isError: true` とし、`structuredContent` に `error_code`、利用者向け `message`、AI向けの直し方 `fix_hint`、問題のある項目名の配列 `fields` を返す。 |
+| **エラーコード** | `VALIDATION_FAILED`（引数・JSON Schema不適合）、`LIMIT_EXCEEDED`（件数上限）、`NOT_FOUND`（存在しない・権限外。両者を区別しない）、`CONFIRM_INVALID`（確認トークンの期限切れ・引数不一致）、`CONFLICT`（版の衝突など）、`FORBIDDEN_ACTION`（スタッフがオーナー専用操作を実行など）、`RATE_LIMITED`（ツール単位の回数制限超過。`retry_after_sec` を付ける）。 |
+| **顧客の指定** | 事業者側ツールは `client_id` で顧客を指定する。名前からIDを得るため `list_clients_status` に名前の部分一致検索 `name_query` を設ける。 |
+| **ページング** | 一覧系は既定20件・最大100件（`limit`）。続きは戻り値の `next_cursor` を次の呼び出しの `cursor` に渡す。`cursor` は不透明な文字列（内部的には並び順キーをBase64化したもの）。 |
+| **冪等性・2段階確認** | 書き込み系は任意引数 `idempotency_key`、確認が必要な操作は任意引数 `confirm_token` を持つ（基本設計4.3.4・4.3.6）。2段階確認の1回目はエラーではなく通常結果（`status: "confirmation_required"`、`preview`、`confirm_token`、`expires_at`）で返す。 |
+
+## **4.2 get_daily_briefing（顧客・決定8）**
+
+**引数**: なし（顧客はトークンから特定）。読み取り専用（`readOnlyHint: true`）。
+
+**戻り値（structuredContent）の例**
+
+```json
+{
+  "client": { "display_name": "佐藤 花子", "provider_name": "田中 健", "today": "2026-12-19", "timezone": "Asia/Tokyo" },
+  "instructions": [
+    { "priority": 1, "source": "運営者・安全ルール", "version": "common-1.0.0", "text": "..." },
+    { "priority": 2, "source": "運営者・業種別（fitness）", "version": "fitness-1.0.0", "text": "..." },
+    { "priority": 3, "source": "店の追記", "text": "..." },
+    { "priority": 4, "source": "担当事業者・AIへの指導方針", "items": [
+      { "id": "...", "text": "膝に配慮し自重メニューのみ提案", "valid_until": "2026-12-24T15:00:00Z" } ] }
+  ],
+  "program": { "version": 3, "attributes": { "target_kcal": 2100, "protein_g": 140 }, "plan_text": "...", "updated_at": "..." },
+  "direct_notes": [ { "id": "...", "text": "水曜まで膝に負担のかかる種目は控えましょう", "valid_until": "..." } ],
+  "recent_logs": [ { "recorded_at": "...", "category": "meal", "summary": "...", "condition_level": "normal", "metrics": { "kcal": 650 } } ],
+  "today_totals": { "kcal": 1250, "protein_g": 72, "fat_g": 40, "carb_g": 150 }
+}
+```
+
+* `instructions`: 指示の4層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。指導方針は新しい順・最大5件。
+* `direct_notes`: 有効な伝言を新しい順・最大5件。
+* `recent_logs`: 直近7日（ワークスペースの日付基準）の記録を新しい順・最大20件。`summary`・`category`・`condition_level`・`metrics` のみの簡潔な形。
+* `today_totals`: 今日の記録のうち、業種別スキーマで「1日で合計する項目」（4.3）に指定された数値の合計。サーバーは足し算のみ行う。
+* 業種層SKILLは毎回全文を送る。業種層の本文は4,000文字以内とし、リポジトリのテストで超過を検出する。
+
+## **4.3 record_daily_activity（顧客・決定9）**
+
+**引数**
+
+| 引数 | 型 | 必須 | 内容 |
+| :---- | :---- | :---- | :---- |
+| `entries` | array（1〜10件） | ○ | 記録の配列。1件でも不適合なら全件保存しない（D1の `batch` で一括INSERT）。 |
+| `entries[].recorded_at` | string（ISO 8601） | — | 出来事の日時。省略時は現在。タイムゾーンなしはワークスペースの時刻（1章）。未来日時（現在+1時間超）と30日より前は拒否。 |
+| `entries[].category` | string | ○ | 業種ごとの許可値（下表）。 |
+| `entries[].summary` | string（1〜1,000文字） | ○ | 顧客側AIが書く要約。 |
+| `entries[].metrics` | object | — | カテゴリごとのJSON Schema（下表）。項目はすべて任意。定義外の項目は拒否（`additionalProperties: false`）。 |
+| `entries[].condition_level` | `normal` / `caution` / `urgent` | ○ | 体調レベル（基本設計6.4）。 |
+| `idempotency_key` | string（UUID） | — | 基本設計4.3.4。 |
+
+**業種別 metrics（★＝1日で合計する項目。`today_totals` の対象）**
+
+| 業種 | category | 項目（型・範囲） |
+| :---- | :---- | :---- |
+| fitness | `meal` | `meal_type`（`breakfast`/`lunch`/`dinner`/`snack`）、`menu`（string[]・各100字・最大20件）、★`kcal`（0〜5000）、★`protein_g`・★`fat_g`・★`carb_g`（各0〜500） |
+| fitness | `exercise` | `exercises`（配列・最大30件：`name` string必須、`sets` 1〜50、`reps` 1〜1000、`weight_kg` 0〜500、`duration_min` 0〜600）、★`duration_min`（0〜600） |
+| fitness | `body` | `weight_kg`（20〜300）、`body_fat_pct`（1〜70） |
+| fitness / english / beauty_esthetic | `condition` | `body_parts`（string[]・最大10件）、`pain_level`（0〜10の整数）、`symptoms`（string[]・最大10件） |
+| english | `study` | ★`study_min`（0〜600）、`activity`（`vocabulary`/`grammar`/`listening`/`speaking`/`reading`/`writing`/`shadowing`/`other`）、★`words_learned`（0〜1000） |
+| beauty_esthetic | `homecare` | `steps`（string[]・最大20件）、`products`（string[]・最大20件） |
+| beauty_esthetic | `skin` | `moisture_self`（1〜5の整数）、`concerns`（string[]・最大10件） |
+
+* スキーマはリポジトリ内に業種ごとのJSON Schemaファイルとして置き、`x-daily-sum: true` で★の項目を示す。数値は小数可（範囲内）、上記で「整数」としたもののみ整数。
+
+**戻り値**
+
+```json
+{
+  "saved": [ { "id": "...", "category": "meal", "recorded_at": "..." } ],
+  "today_totals": { "kcal": 1900, "protein_g": 112, "fat_g": 60, "carb_g": 230 },
+  "follow_up": "urgent の記録があります。get_contact_guide を呼び、担当事業者への連絡を案内してください。医療が必要と思われる場合は受診を先に勧めてください。"
+}
+```
+
+* `follow_up` は `urgent` を含む場合のみ付ける。
+
+## **4.4 get_contact_guide（顧客・決定10）**
+
+* **引数**: `reason`（`reschedule` / `condition` / `other`、任意。省略時 `other`）。読み取り専用。
+* **戻り値**: `line_url`、`phone`（登録時のみ）、`reception_hours`（登録時のみ）、`provider_name`、`draft_items`（下書きに含める項目。例: `["氏名", "発生日時", "症状", "予約の希望"]`。`reason` に応じて出し分け）、`medical_first`（`reason = condition` のときのみ。「強い痛み・腫れ・しびれ・出血・呼吸の異常など医療が必要と思われる場合は、LINE連絡より先に受診を勧め、緊急時は119番通報を促すこと」）。
+* 受付時間内かどうかの判定はサーバーでは行わない（自由記述のため）。連絡文の下書きは顧客側AIが作成する。
+
+## **4.5 get_my_records（顧客・決定10）**
+
+* **引数**: `from` / `to`（任意。日付またはISO 8601）、`category`（任意）、`limit`（既定20・最大100）、`cursor`。読み取り専用。
+* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針）、`logs`（新しい順。全項目）、`next_cursor`。
+* 事業者メモ（`provider_note`）は返さない（基本設計6.5）。
+
+## **4.6 request_withdrawal（顧客・決定10）**
+
+* **引数**: `reason`（任意・500字まで）、`confirm_token`（任意）、`idempotency_key`（任意）。`destructiveHint: true`。
+* **1回目（`confirm_token` なし）**: `error_code` は使わず通常結果で `status: "confirmation_required"`、`preview`（「アカウントを無効にし、2027-01-18に記録をすべて削除します。取り消しは削除日までに運営者へ依頼してください」）、`confirm_token`、`expires_at` を返す。
+* **2回目**: `users.status = 'deactivated'`、`deactivated_at`、`deactivation_reason` を記録し、KVのグラント・トークンを失効させる。戻り値は `status: "deactivated"`、`deletion_scheduled_at`。
+* 退会理由は担当事業者が `list_clients_status` / `get_client_detail` で閲覧できる。
+* このため `users` に `deactivation_reason TEXT` と `deactivated_by TEXT REFERENCES users(id)`（退会は本人、契約終了は事業者）を追加する。
+
+## **4.7 list_clients_status（事業者・決定11）**
+
+* **引数**: `name_query`（任意・表示名の部分一致）、`alert_only`（任意・既定false）、`status`（`active` / `deactivated` / `all`、既定 `active`）、`assigned_provider_id`（任意・オーナーのみ。スタッフが指定すると `FORBIDDEN_ACTION`）、`limit`、`cursor`。読み取り専用。
+* **スコープ**: スタッフは自分の担当顧客のみ、オーナーはワークスペース全顧客（基本設計6.1）。
+* **戻り値（顧客ごと）**: `client_id`、`display_name`、`assigned_provider`（ID・名前）、`last_recorded_at`、`days_since_last_record`、`alert`（`urgent` / `caution` / `inactive` / `null`）、`latest_alert_summary`（直近7日の最も重い記録の `summary` 先頭100字）、`status`。退会済み・契約終了の顧客は `deactivated_at`、`deletion_scheduled_at`、`deactivation_reason`、`deactivated_by_role`（`client` / `provider`）を付ける。
+* **アラート判定**: 直近7日に `urgent` → `urgent`、直近7日に `caution` → `caution`、最終記録から `workspaces.inactivity_alert_days` 日以上（記録が一度もない場合は登録日から）→ `inactive`。
+* **並び順**: `urgent` → `caution` → `inactive` → その他。同じ区分内は最終記録が新しい順（`inactive` は古い順）。
+
+## **4.8 get_client_detail（事業者・決定11）**
+
+* **引数**: `client_id`（必須）、`from` / `to`（任意。既定は直近30日）、`category`（任意）、`limit`（既定20・最大100）、`cursor`、`trend_days`（任意・既定30・最大90）。読み取り専用。
+* **戻り値**:
+  * `profile`: 表示名、担当事業者、状態、登録日、同意日時（退会情報は4.7と同じ項目）
+  * `provider_note`
+  * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`valid_from`、`valid_until`、登録者）。取り消しに使う。
+  * `program`: 最新版、および直近5版の履歴（版ごとに `changed_by`、`change_reason`、`created_at`、変更された項目の「旧値 → 新値」）。変更点はサーバーが前の版との差分で算出する。
+  * `logs`: 期間内の記録（新しい順・全項目）、`next_cursor`
+  * `trends`: 日ごとの集計。★項目（4.3）は日合計、`weight_kg`・`body_fat_pct`・`moisture_self` はその日の最新値、`condition_level` はその日の最も重い値。記録のない日は含めない。
+
+## **4.9 update_client_program（事業者・決定12）**
+
+* **引数**: `client_id`（必須）、`attributes`（任意・部分更新）、`plan_text`（任意・2,000字まで）、`provider_note`（任意・2,000字まで）、`display_name`（任意・50字まで）、`change_reason`（任意・200字まで）、`confirm_token`、`idempotency_key`。
+* **部分更新**: `attributes` は渡した項目だけを書き換え、値に `null` を渡した項目は削除する。マージ後の全体を業種別スキーマ（下表）で検証する。
+* **2段階確認**: `attributes` または `plan_text` を変更する場合のみ。1回目は変更項目ごとの「現在の値 → 新しい値」をプレビューする。2回目で `programs` に新しい版を追加する（2.3）。
+* **確認なしで即反映**: `provider_note`・`display_name` だけの変更は確認なし・版も増やさない（`client_profiles` / `users` を更新）。両方を含む呼び出しは、全体を2段階確認の対象にする。
+* `destructiveHint: true`。
+
+**業種別 attributes（目標値・属性）**。定義外の項目は拒否。すべて任意。
+
+| 業種 | 項目（型・範囲） |
+| :---- | :---- |
+| fitness | `target_kcal`（500〜5000）、`target_protein_g`・`target_fat_g`・`target_carb_g`（各0〜500）、`target_weight_kg`（20〜300）、`injuries`（string[]・最大10件）、`training_days_per_week`（0〜7の整数） |
+| english | `target_cefr`（`A1`/`A2`/`B1`/`B2`/`C1`/`C2`）、`target_daily_study_min`（0〜600）、`weaknesses`（string[]・最大10件）、`exam_goal`（string・100字。例「TOEIC 800点 2027年6月」） |
+| beauty_esthetic | `skin_type`（string・50字）、`current_regimen`（string[]・最大20件）、`recent_treatment`（string・100字）、`recent_treatment_date`（日付）、`allergies`（string[]・最大20件） |
+
+## **4.10 set_timed_message（事業者・決定12）**
+
+* **引数**: `action`（`create` / `revoke`、必須）、`idempotency_key`。
+  * `create`: `client_id`、`kind`（`direct_note` / `ai_guidance`）、`body`（500字まで）、`valid_from`（任意・省略時は現在）、`valid_until`（必須・最長90日先）。
+  * `revoke`: `message_id`。
+* 確認なし（期限付きで取り消し可能なため）。上限・重なりは3章。
+* **戻り値**: `create` は登録した伝言（`id` を含む）と、その顧客の現在の有効件数（種類別）。`revoke` は取り消した伝言の `id` と `revoked_at`。
+* ツール説明に「`ai_guidance` は顧客が読む可能性がある。内部メモは `update_client_program` の `provider_note` を使うこと」と書く（基本設計6.5）。
+
+## **4.11 create_invite（事業者・決定12）**
+
+* **引数**: `invite_type`（`client` / `staff`、必須）、`display_name`（必須・50字まで）、`assigned_provider_id`（任意・顧客招待でオーナーのみ指定可。省略時は発行者）、`idempotency_key`。
+* **権限**: `staff` 招待はオーナーのみ（スタッフは `FORBIDDEN_ACTION`）。
+* **トークン**: 32バイトの乱数をBase64URL化。D1にはSHA-256ハッシュのみ保存。有効期限7日・1回限り（基本設計4.4.2）。
+* **戻り値**: `invite_url`（例 `https://<ホスト>/invite/<token>`）、`expires_at`、`display_name`、`invite_type`。URLは発行時に一度だけ返し、再表示はできない（紛失時は再発行。古い招待は期限切れまで有効）。
+* 冪等キーで再送された場合も、保存済み結果（同じURL）を返せるよう、`idempotency_keys.result_json` にはURLを含めて保存する（24時間で削除）。
+
+## **4.12 end_client_contract（事業者・決定13）**
+
+* **引数**: `client_id`（必須）、`reason`（任意・500字まで）、`confirm_token`、`idempotency_key`。`destructiveHint: true`。
+* **権限**: スタッフは自分の担当顧客、オーナーはワークスペース全顧客。
+* **動作**: 4.6の退会と同じ2段階確認。2回目で `users.status = 'deactivated'`、`deactivated_at`、`deactivated_by`（事業者）、`deactivation_reason` を記録し、顧客のKVグラント・トークンを失効させる。30日後に物理削除（基本設計6.3）。
+* **顧客への通知**: サーバーからは送らない。顧客が次に接続・認可しようとした際、認可画面に「契約が終了しています。お店にお問い合わせください」と表示する。
+
+## **4.13 reassign_client（オーナーのみ・決定13）**
+
+* **引数**: `client_id` または `from_provider_id` のどちらか一方（必須）、`to_provider_id`（必須）、`confirm_token`、`idempotency_key`。`destructiveHint: true`。
+* **一括替え**: `from_provider_id` を指定すると、その事業者が担当する有効な顧客全員を `to_provider_id` へ付け替える（スタッフの退職・休暇用）。
+* **2段階確認**: 1回目のプレビューに対象顧客の一覧（表示名）と件数、替え元・替え先の名前を出す。一括替えの `confirm_token` は対象顧客IDの集合のハッシュも含め、確認後に対象が変わっていたら `CONFIRM_INVALID` で拒否する。
+* **検証**: 替え先は同じワークスペースの `status = 'active'` の事業者に限る。スタッフが呼ぶと `FORBIDDEN_ACTION`。
+
+## **4.14 スタッフ事業者の無効化（決定13）**
+
+フェーズ1ではツールを作らず、運営者CLIで行う。担当顧客が残っている場合は無効化を拒否する（2.2）。フェーズ2でオーナー用ツールとして追加する。
+
+# **5. レート制限値（決定14）**
+
+* **方式**: Workersのレート制限バインディング（`[[ratelimits]]`、`simple` 型、`period = 60`）を使う。トークン検証後に `user_id + ツール名`（全体上限は `user_id`）をキーに数える。Cloudflare WAFのレート制限ルールは使わない（ユーザーIDを参照できないため）。カウンタは拠点ごとの概算である。
+* **値**（1ユーザーあたり60秒）。値は `wrangler` 設定で変更可能にする。
+
+| 対象 | 上限 |
+| :---- | :---- |
+| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`） | 各60回 |
+| `record_daily_activity`, `set_timed_message` | 各30回 |
+| `update_client_program` | 20回 |
+| `create_invite` | 10回 |
+| `request_withdrawal`, `end_client_contract`, `reassign_client` | 各5回 |
+| 全ツール合計（ユーザー単位） | 120回 |
+| ログイン前（`/authorize`, `/token`, `/invite/*` 等）（IPアドレス単位） | 30回 |
+
+* **超過時の応答**: ツール単位の超過はツール結果 `isError: true`、`error_code: "RATE_LIMITED"`、`retry_after_sec` を返し、AIが利用者に待つよう伝えられるようにする。全ツール合計とログイン前の超過はHTTP `429`（`Retry-After` ヘッダー付き）。
+
+# **6. 基本設計書v1.2からの変更点**
+
+* `invites` に `display_name`・`created_at` を追加（2.5）。
+* `users` に `display_name`・`idp`・`idp_display_name`・`deactivated_by`・`deactivation_reason` を明記（2.2）。
+* 日時列はすべて `TEXT`（UTC ISO 8601）とする（1章）。
+* 2段階確認の1回目はエラーではなく通常結果で返す（4.1）。
+* ツール単位のレート制限はWAFではなくWorkersのレート制限バインディングで行う（5章。基本設計6.1の「WAF・Rate Limiting」を置き換え）。
+
+# **7. 後回しにする事項**
+
+* 同意文・利用規約の文面
+* フェーズ2（事業者セルフサインアップ）の課金・規約同意・不正登録対策
+
+# **付録. 決定ログ**
+
+| No | 日付 | 論点 | 決定 |
+| :---- | :---- | :---- | :---- |
+| 1 | 2026-12-19 | IDと日時 | IDはUUIDv7、日時はUTCのISO 8601で保存、「今日」はワークスペースのタイムゾーン（既定 Asia/Tokyo）で判定。 |
+| 2 | 2026-12-19 | 表示名 | 招待時に事業者が入力した名前を `display_name` とする。IdPの名前は参考保存のみ。表示名は事業者が変更可。スタッフも同様。 |
+| 3 | 2026-12-19 | workspaces/users/client_profiles | 2.2の案で確定。provider_noteはclient_profilesに置く、skill_addendumは2,000字まで、事業者は退職時も物理削除せず無効化（担当顧客が残る場合は先に担当替え）、顧客=LINE・事業者=GoogleをDB制約でも強制。 |
+| 4 | 2026-12-19 | programsの変更履歴 | 追記型（更新ごとに版を1行追加、最新版が現在値）。 |
+| 5 | 2026-12-19 | 伝言・指導方針の重なり | 期間内はすべて有効・新しい順、矛盾時は新しい方優先（安全ルールを緩めるものは無効）、種類ごとに同時5件まで、本文500字、期限必須で最長90日。 |
+| 6 | 2026-12-19 | 伝言の取り消し・全体お知らせ | set_timed_messageにaction=create/revokeを持たせ、取り消しはrevoked_atを記録（修正は取り消し＋新規）。全顧客向けお知らせはフェーズ1では作らない。 |
+| 7 | 2026-12-19 | ツール共通の形 | outputSchema＋structuredContent（テキスト併記）、エラーはerror_code/message/fix_hint/fields、事業者側はclient_id指定（name_queryで検索）、一覧は既定20・最大100件＋cursor。 |
+| 8 | 2026-12-19 | get_daily_briefingの中身 | 4.2の案で確定。直近7日の記録（最大20件）と今日の合計を含める。業種層SKILLは毎回全文、4,000字以内。 |
+| 9 | 2026-12-19 | record_daily_activity | entries配列（1〜10件・全件か0件か）、metricsは全項目任意・定義外は拒否、業種別項目は4.3の表、戻り値に保存ID・今日の合計・urgent時の誘導指示。 |
+| 10 | 2026-12-19 | 顧客側の残り3ツール | get_contact_guideは用件別に項目を返し体調時は受診優先、get_my_recordsは期間・種類で絞り20件ずつ（事業者メモなし）、request_withdrawalは2段階・理由任意で事業者が閲覧可。 |
+| 11 | 2026-12-19 | list_clients_status / get_client_detail | 4.7・4.8の案で確定。一覧はurgent→caution→未記録の順、カルテは直近30日・目標直近5版の変更点・伝言ID付き、推移はサーバーが日次集計（最長90日）。2段階確認の1回目はエラーでなく通常結果で返す（4.1修正）。 |
+| 12 | 2026-12-19 | 事業者側の書き込み3ツール | 目標は部分更新（null で削除）、確認は目標・メニュー変更時のみ、業種別attributesは4.9の表、伝言は確認なし、招待URLは発行時に一度だけ表示。 |
+| 13 | 2026-12-19 | 契約終了・担当替え・スタッフ無効化 | 契約終了は2段階確認・通知なし（認可画面で表示）、担当替えは個別＋一括（from_provider_id）で2段階確認、スタッフ無効化はフェーズ1は運営者CLI。 |
+| 14 | 2026-12-19 | レート制限 | 5章の方式と値で確定（Workersレート制限バインディング、ユーザー×ツール単位、超過時はRATE_LIMITED＋待ち秒数）。 |

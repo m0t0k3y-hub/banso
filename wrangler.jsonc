@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "banso",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // getMcpAuthContext() が AsyncLocalStorage を使うため nodejs_compat が必要
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // SKILL本文（skills/**/*.md）を文字列として import する
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "banso",
+      // 本番用は `wrangler d1 create banso` で作成し、出力された ID に置き換える
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vars": {
+    // "true" のときだけ X-Dev-User-Id ヘッダーで認証を代用する（ローカル開発専用）。
+    // OAuth（workers-oauth-provider）を実装したら削除する。本番では必ず "false"。
+    "DEV_AUTH": "false"
+  }
+}
