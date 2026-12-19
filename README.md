@@ -9,10 +9,13 @@
 
 ## はじめかた
 
+Node と pnpm の版は [mise](https://mise.jdx.dev/) で揃える（`mise.toml`）。
+
 ```sh
-npm install
+mise install
+pnpm install
 cp .dev.vars.example .dev.vars
-npm run db:migrate:local
-npm run dev
-npm test
+pnpm db:migrate:local
+pnpm dev
+pnpm test
 ```

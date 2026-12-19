@@ -33,11 +33,14 @@
 
 ## 開発とテスト
 
+- Node と pnpm の版は `mise.toml` で固定し、パッケージ管理は pnpm だけを使う（`npm` / `npx` は使わず `pnpm` / `pnpm exec`）。版を上げるときは `mise.toml` と `package.json` の `packageManager` を揃えて変える。
+- インストール時のビルドスクリプトは `pnpm-workspace.yaml` の `allowBuilds` で許可したものだけ動く。`ERR_PNPM_IGNORED_BUILDS` が出たら、そのパッケージにビルドが必要かを確かめてから `allowBuilds` に足す。
+
 - テストは `@cloudflare/vitest-plugin` で workerd 上で動き、マイグレーションは毎回適用される。ツールを足したら `test/helpers.ts` の `mcpModern()` で `tools/call` を送るテストを書く（権限外アクセスが `NOT_FOUND` になるケースを必ず含める）。
-- 完了の目安: `npm test` と `npm run typecheck` が通ること。
-- ローカル: `cp .dev.vars.example .dev.vars` → `npm run db:migrate:local` → `npm run dev`。認証は `X-Dev-User-Id: <users.id>` ヘッダーで代用する（`DEV_AUTH=true` のときだけ有効）。
+- 完了の目安: `pnpm test` と `pnpm typecheck` が通ること。
+- ローカル: `mise install` → `pnpm install` → `cp .dev.vars.example .dev.vars` → `pnpm db:migrate:local` → `pnpm dev`。認証は `X-Dev-User-Id: <users.id>` ヘッダーで代用する（`DEV_AUTH=true` のときだけ有効）。
 - テストで `Request` を作るときは `Host` ヘッダーを付ける（`createMcpHandler` がHost検証で403を返す）。本番のカスタムドメインでは `allowedHostnames` を設定する。
-- `agents` は `@modelcontextprotocol/server` の特定版を peer に要求する。どちらかを上げるときは `npm view agents peerDependencies` で揃える版を確認する。
+- `agents` は `@modelcontextprotocol/server` の特定版を peer に要求する。どちらかを上げるときは `pnpm view agents peerDependencies` で揃える版を確認する。
 
 ## まだ無いもの（次に作る順）
 
