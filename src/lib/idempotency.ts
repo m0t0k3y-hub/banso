@@ -82,3 +82,25 @@ export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+/**
+ * 業務の書き込みと結果の保存を1つの batch で行う。
+ * 同じキーの同時再送で先を越されていたら、先に保存された結果を返す。それ以外の一意制約違反はそのまま投げる。
+ */
+export async function commitWithResult<T>(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  stored: { key: string; userId: string; toolName: string; result: T },
+  nowMs: number,
+): Promise<T> {
+  const { key, userId, toolName, result } = stored;
+  try {
+    await db.batch([...statements, ...storeStatements(db, key, userId, toolName, result, nowMs)]);
+    return result;
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error;
+    const raced = await findStoredResult<T>(db, key, userId, nowMs);
+    if (raced) return raced;
+    throw error;
+  }
+}

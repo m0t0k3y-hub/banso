@@ -1,0 +1,13 @@
+{
+  "$comment": "english の目標値・属性（docs/detailed-design.md 4.9）。顧客にも渡る。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "target_cefr": { "enum": ["A1", "A2", "B1", "B2", "C1", "C2"] },
+      "target_daily_study_min": { "type": "number", "minimum": 0, "maximum": 600 },
+      "weaknesses": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 100 } },
+      "exam_goal": { "type": "string", "maxLength": 100 }
+    }
+  }
+}

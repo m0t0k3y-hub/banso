@@ -120,6 +120,11 @@ function pad(n: number): string {
 
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+/** 実在する日付の YYYY-MM-DD か */
+export function isCalendarDate(value: string): boolean {
+  return DATE_RE.test(value) && addDays(value, 0) === value;
+}
+
 /**
  * 期間の指定（from / to）を解釈する。日付（YYYY-MM-DD）または ISO 8601 の日時を受け付け、
  * タイムゾーンのない値はワークスペースの時刻として扱う。

@@ -1,0 +1,196 @@
+import type { McpServer } from "@modelcontextprotocol/server";
+import { z } from "zod";
+import type { ProviderProps } from "../auth/props";
+import { findMessage, loadProviderContext, type MessagePeriod, messagePeriods, type ProviderContext } from "../data/provider-data";
+import { commitWithResult, findStoredResult, idempotencyKey } from "../lib/idempotency";
+import { uuidv7 } from "../lib/ids";
+import { addDays, isCalendarDate, localDate, msToIso, parseClientDateTime, parseRangeBound, startOfLocalDayMs } from "../lib/time";
+import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
+import { runTool } from "../lib/tool-log";
+import { toolError, toolOk } from "../lib/tool-result";
+import { providerUnavailable, requireActiveClient, validationFailed } from "./provider-common";
+
+/** docs/detailed-design.md 4.10・3章 */
+export const TOOL_NAME = "set_timed_message";
+
+const MAX_DAYS = 90;
+const MAX_ACTIVE = 5;
+
+const inputSchema = z.object({
+  action: z.enum(["create", "revoke"]).describe("create は登録、revoke は取り消し。直すときは取り消してから登録し直す。"),
+  client_id: z.uuid().optional().describe("create で必須。顧客のID。"),
+  kind: z
+    .enum(["direct_note", "ai_guidance"])
+    .optional()
+    .describe("create で必須。direct_note は顧客本人に伝える伝言、ai_guidance は顧客側のAIへの指導方針。"),
+  body: z.string().trim().min(1).max(500).optional().describe("create で必須。本文（500字まで）。どちらの種類も顧客が読む可能性がある。"),
+  valid_from: z.string().optional().describe("いつから有効か。日付または ISO 8601 の日時。省略時は今から。"),
+  valid_until: z
+    .string()
+    .optional()
+    .describe(`create で必須。いつまで有効か。日付ならその日の終わりまで、日時ならその時刻まで。最長${MAX_DAYS}日先。`),
+  message_id: z.uuid().optional().describe("revoke で必須。get_client_detail の active_messages の id。"),
+  idempotency_key: z.uuid().optional().describe("同じ操作の再送を見分けるための UUID（任意）。"),
+});
+
+type Input = z.infer<typeof inputSchema>;
+
+const outputSchema = z.object({
+  status: z.enum(["created", "revoked"]),
+  message: z
+    .object({
+      id: z.string(),
+      client_id: z.string(),
+      kind: z.enum(["direct_note", "ai_guidance"]),
+      body: z.string(),
+      valid_from: z.string(),
+      valid_until: z.string(),
+    })
+    .optional(),
+  /** この顧客の、いま有効な件数 */
+  active_counts: z.object({ direct_note: z.number().int(), ai_guidance: z.number().int() }).optional(),
+  message_id: z.string().optional(),
+  revoked_at: z.string().optional(),
+});
+
+type Output = z.infer<typeof outputSchema>;
+
+export function registerSetTimedMessage(server: McpServer, props: ProviderProps, db: D1Database): void {
+  server.registerTool(
+    TOOL_NAME,
+    {
+      title: "期間つきの伝言・指導方針",
+      description:
+        "顧客への伝言（direct_note）や、顧客側のAIへの指導方針（ai_guidance）を期間つきで登録する。取り消しもできる。" +
+        "ai_guidance も顧客が読む可能性がある。顧客への評価や内部メモは書かず、update_client_program の provider_note を使うこと。",
+      inputSchema: advertisedInputSchema(inputSchema),
+      outputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (args) =>
+      runTool(TOOL_NAME, props, async () => {
+        const input = parseToolInput(inputSchema, args);
+        return input.ok ? setTimedMessage(db, props, input.data) : input.result;
+      }),
+  );
+}
+
+export async function setTimedMessage(db: D1Database, props: ProviderProps, args: Input, nowMs: number = Date.now()) {
+  const ctx = await loadProviderContext(db, props);
+  if (!ctx) return providerUnavailable();
+  const required = args.action === "create" ? (["client_id", "kind", "body", "valid_until"] as const) : (["message_id"] as const);
+  const missing = required.filter((field) => args[field] === undefined);
+  if (missing.length > 0) {
+    return validationFailed(missing.map((path) => ({ path, message: `action が ${args.action} のときは必須です` })));
+  }
+  return args.action === "create"
+    ? create(db, props, ctx, args as Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>, nowMs)
+    : revoke(db, props, args.message_id!, nowMs);
+}
+
+async function create(
+  db: D1Database,
+  props: ProviderProps,
+  ctx: ProviderContext,
+  args: Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>,
+  nowMs: number,
+) {
+  const target = await requireActiveClient(db, props, args.client_id, nowMs);
+  if (!target.ok) return target.result;
+  const { ref } = target.client;
+  const now = msToIso(nowMs);
+  const { live, revokedCount } = await messagePeriods(db, ref, now);
+
+  // 自動の冪等キーに取り消しの件数を混ぜる。登録 → 取り消し → 同じ内容で再登録を、再送とみなさないため
+  const key = await idempotencyKey(props.user_id, TOOL_NAME, { ...args, revoked_count: revokedCount }, nowMs);
+  const stored = await findStoredResult<Output>(db, key, props.user_id, nowMs);
+  if (stored) return toolOk(stored, "登録しました。");
+
+  const from = args.valid_from === undefined ? nowMs : parseEdge(args.valid_from, ctx.timezone, "start");
+  const until = parseEdge(args.valid_until, ctx.timezone, "end");
+  const issues: { path: string; message: string }[] = [];
+  const format = "日付（2026-12-01）または ISO 8601 の日時にしてください";
+  if (from === null) issues.push({ path: "valid_from", message: format });
+  if (until === null) issues.push({ path: "valid_until", message: format });
+  if (from !== null && until !== null) {
+    if (until <= nowMs) issues.push({ path: "valid_until", message: "今より後にしてください" });
+    else if (msToIso(until) <= msToIso(Math.max(from, nowMs))) {
+      issues.push({ path: "valid_until", message: "valid_from より後にしてください" });
+    }
+    const limit = startOfLocalDayMs(addDays(localDate(nowMs, ctx.timezone), MAX_DAYS + 1), ctx.timezone);
+    if (until > limit) issues.push({ path: "valid_until", message: `${MAX_DAYS}日先までにしてください` });
+  }
+  if (from === null || until === null || issues.length > 0) return validationFailed(issues);
+
+  const message = {
+    id: uuidv7(nowMs),
+    client_id: args.client_id,
+    kind: args.kind,
+    body: args.body,
+    // 過去の開始日時は、登録した時点からにする
+    valid_from: msToIso(Math.max(from, nowMs)),
+    valid_until: msToIso(until),
+  };
+  if (maxOverlap(live.filter((m) => m.kind === args.kind), message) >= MAX_ACTIVE) {
+    return toolError({
+      code: "LIMIT_EXCEEDED",
+      message: `同じ種類の伝言は、同時に${MAX_ACTIVE}件までです。`,
+      fixHint: "get_client_detail の active_messages を利用者に見せ、古いものを取り消すか期限を短くしてから登録してください。",
+      fields: ["valid_from", "valid_until"],
+    });
+  }
+
+  const count = (kind: MessagePeriod["kind"]) =>
+    [...live, message].filter((m) => m.kind === kind && m.valid_from <= now && m.valid_until > now).length;
+  const result: Output = {
+    status: "created",
+    message,
+    active_counts: { direct_note: count("direct_note"), ai_guidance: count("ai_guidance") },
+  };
+  const insert = db
+    .prepare(
+      `INSERT INTO timed_messages (id, workspace_id, client_id, kind, body, valid_from, valid_until, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(message.id, ref.workspace_id, ref.user_id, message.kind, message.body, message.valid_from, message.valid_until, props.user_id, now);
+  const saved = await commitWithResult(db, [insert], { key, userId: props.user_id, toolName: TOOL_NAME, result }, nowMs);
+  return toolOk(saved, `${target.client.display_name}さんに登録しました。`);
+}
+
+/** 取り消しは何度呼んでも同じ結果になる（最初の取り消し日時を返す）ので、冪等キーは要らない */
+async function revoke(db: D1Database, props: ProviderProps, messageId: string, nowMs: number) {
+  const message = await findMessage(db, props, messageId, nowMs);
+  if (!message) {
+    return toolError({
+      code: "NOT_FOUND",
+      message: "伝言が見つかりません。",
+      fixHint: "get_client_detail の active_messages にある id を指定してください。",
+      fields: ["message_id"],
+    });
+  }
+  const revokedAt = message.revoked_at ?? msToIso(nowMs);
+  if (!message.revoked_at) {
+    await db
+      .prepare("UPDATE timed_messages SET revoked_at = ?, revoked_by = ? WHERE id = ? AND workspace_id = ? AND revoked_at IS NULL")
+      .bind(revokedAt, props.user_id, message.id, props.workspace_id)
+      .run();
+  }
+  return toolOk({ status: "revoked", message_id: message.id, revoked_at: revokedAt } satisfies Output, "取り消しました。");
+}
+
+function parseEdge(value: string, timezone: string, edge: "start" | "end"): number | null {
+  return isCalendarDate(value.trim()) ? parseRangeBound(value, timezone, edge) : parseClientDateTime(value, timezone);
+}
+
+/** 新しい期間のどこかの時点で、同時に有効になっている既存の件数の最大（docs/detailed-design.md 3章） */
+export function maxOverlap(
+  existing: readonly Pick<MessagePeriod, "valid_from" | "valid_until">[],
+  period: Pick<MessagePeriod, "valid_from" | "valid_until">,
+): number {
+  // 件数が増えるのは、期間の始まりか、既存のものが始まる時点だけ
+  const points = [
+    period.valid_from,
+    ...existing.map((m) => m.valid_from).filter((at) => at > period.valid_from && at < period.valid_until),
+  ];
+  return Math.max(...points.map((at) => existing.filter((m) => m.valid_from <= at && m.valid_until > at).length));
+}

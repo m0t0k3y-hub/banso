@@ -131,7 +131,7 @@ describe("権限", () => {
     expect(await detail({ client_id: s.clientId })).toMatchObject({ error_code: "NOT_FOUND" });
   });
 
-  it("公開する定義は読み取り専用で、引数の誤りは VALIDATION_FAILED", async () => {
+  it("閲覧ツールだけが読み取り専用で、引数の誤りは VALIDATION_FAILED", async () => {
     const res = await mcpModern("/mcp/provider", s.ownerId, "tools/list");
     const { result } = (await res.json()) as {
       result: { tools: { name: string; annotations: { readOnlyHint: boolean }; inputSchema: { required?: string[] } }[] };
@@ -139,6 +139,11 @@ describe("権限", () => {
     expect(result.tools.map((t) => [t.name, t.annotations.readOnlyHint])).toEqual([
       ["list_clients_status", true],
       ["get_client_detail", true],
+      ["update_client_program", false],
+      ["set_timed_message", false],
+      ["create_invite", false],
+      ["end_client_contract", false],
+      ["reassign_client", false],
     ]);
     expect(result.tools[1]!.inputSchema.required).toEqual(["client_id"]);
     const bad = await callTool<Detail>("/mcp/provider", s.ownerId, "get_client_detail", { trend_days: 91 });

@@ -1,0 +1,16 @@
+{
+  "$comment": "fitness の目標値・属性（docs/detailed-design.md 4.9）。顧客にも渡る。",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "target_kcal": { "type": "number", "minimum": 500, "maximum": 5000 },
+      "target_protein_g": { "type": "number", "minimum": 0, "maximum": 500 },
+      "target_fat_g": { "type": "number", "minimum": 0, "maximum": 500 },
+      "target_carb_g": { "type": "number", "minimum": 0, "maximum": 500 },
+      "target_weight_kg": { "type": "number", "minimum": 20, "maximum": 300 },
+      "injuries": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 100 } },
+      "training_days_per_week": { "type": "integer", "minimum": 0, "maximum": 7 }
+    }
+  }
+}

@@ -87,13 +87,66 @@ export async function findClient(
   return { ...rest, ref: { workspace_id: props.workspace_id, user_id: id } };
 }
 
-/** 同じ店の事業者か（無効な人も含む。過去の担当で絞るため） */
-export async function isProviderInWorkspace(db: D1Database, props: ProviderProps, providerId: string): Promise<boolean> {
-  const row = await db
-    .prepare("SELECT 1 AS ok FROM users WHERE id = ? AND workspace_id = ? AND role = 'provider'")
+export interface ProviderRecord {
+  id: string;
+  display_name: string;
+  status: "active" | "deactivated";
+}
+
+/** 同じ店の事業者を引く（無効な人も含む。過去の担当で絞るため） */
+export function findProvider(db: D1Database, props: ProviderProps, providerId: string): Promise<ProviderRecord | null> {
+  return db
+    .prepare("SELECT id, display_name, status FROM users WHERE id = ? AND workspace_id = ? AND role = 'provider'")
     .bind(providerId, props.workspace_id)
-    .first();
-  return row !== null;
+    .first<ProviderRecord>();
+}
+
+/** 見てよい範囲で、その事業者が担当する有効な顧客（担当替え用） */
+export async function activeClientsOf(db: D1Database, props: ProviderProps, providerId: string, nowMs: number) {
+  const scope = clientScope(props, nowMs);
+  const { results } = await db
+    .prepare(
+      `SELECT u.id, u.display_name FROM ${scope.from}
+        WHERE ${scope.where} AND u.status = 'active' AND cp.assigned_provider_id = ? ORDER BY u.id`,
+    )
+    .bind(...scope.binds, providerId)
+    .all<{ id: string; display_name: string }>();
+  return results;
+}
+
+/** 見てよい顧客あての伝言を1件引く。取り消し・期限切れも含む */
+export async function findMessage(db: D1Database, props: ProviderProps, messageId: string, nowMs: number) {
+  const scope = clientScope(props, nowMs);
+  return db
+    .prepare(
+      `SELECT m.id, m.revoked_at FROM ${scope.from}
+         JOIN timed_messages m ON m.client_id = u.id AND m.workspace_id = u.workspace_id
+        WHERE ${scope.where} AND m.id = ?`,
+    )
+    .bind(...scope.binds, messageId)
+    .first<{ id: string; revoked_at: string | null }>();
+}
+
+export interface MessagePeriod {
+  kind: "direct_note" | "ai_guidance";
+  valid_from: string;
+  valid_until: string;
+}
+
+/** これから終わる伝言の期間（開始前を含み、取り消し済みを除く）と、取り消された件数 */
+export async function messagePeriods(db: D1Database, ref: ClientRef, now: string) {
+  const [live, revoked] = await db.batch<MessagePeriod & { n: number }>([
+    db
+      .prepare(
+        `SELECT kind, valid_from, valid_until FROM timed_messages
+          WHERE workspace_id = ? AND client_id = ? AND revoked_at IS NULL AND valid_until > ?`,
+      )
+      .bind(ref.workspace_id, ref.user_id, now),
+    db
+      .prepare("SELECT COUNT(*) AS n FROM timed_messages WHERE workspace_id = ? AND client_id = ? AND revoked_at IS NOT NULL")
+      .bind(ref.workspace_id, ref.user_id),
+  ]);
+  return { live: live!.results as MessagePeriod[], revokedCount: revoked!.results[0]!.n };
 }
 
 export type Alert = "urgent" | "caution" | "inactive";

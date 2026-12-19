@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
-import { type Alert, clientStatusPage, isProviderInWorkspace, loadProviderContext } from "../data/provider-data";
+import { type Alert, clientStatusPage, findProvider, loadProviderContext } from "../data/provider-data";
 import { decodeCursor, encodeCursor } from "../lib/cursor";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
@@ -86,7 +86,7 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
         fields: ["assigned_provider_id"],
       });
     }
-    if (!(await isProviderInWorkspace(db, props, args.assigned_provider_id))) {
+    if (!(await findProvider(db, props, args.assigned_provider_id))) {
       return toolError({
         code: "NOT_FOUND",
         message: "事業者が見つかりません。",

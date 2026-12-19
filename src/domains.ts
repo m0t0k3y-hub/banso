@@ -1,3 +1,6 @@
+import beautyEstheticAttributes from "../schemas/attributes/beauty_esthetic.json";
+import englishAttributes from "../schemas/attributes/english.json";
+import fitnessAttributes from "../schemas/attributes/fitness.json";
 import beautyEstheticMetrics from "../schemas/metrics/beauty_esthetic.json";
 import commonMetrics from "../schemas/metrics/common.json";
 import englishMetrics from "../schemas/metrics/english.json";
@@ -30,6 +33,26 @@ export const metricsSchemas: Record<DomainType, Record<string, JsonSchema>> = {
   english: buildCategories(englishMetrics, commonMetrics),
   beauty_esthetic: buildCategories(beautyEstheticMetrics, commonMetrics),
 };
+
+function attributesSchema(domain: string, file: { schema: unknown }): JsonSchema {
+  assertSupportedSchema(file.schema, `attributes.${domain}`);
+  return file.schema;
+}
+
+/** 業種別の目標値・属性（programs.attributes_json、docs/detailed-design.md 4.9）。正は schemas/attributes/*.json */
+export const attributesSchemas: Record<DomainType, JsonSchema> = {
+  fitness: attributesSchema("fitness", fitnessAttributes),
+  english: attributesSchema("english", englishAttributes),
+  beauty_esthetic: attributesSchema("beauty_esthetic", beautyEstheticAttributes),
+};
+
+export function attributeKeysOf(domain: DomainType): string[] {
+  return Object.keys(attributesSchemas[domain].properties ?? {});
+}
+
+export function validateAttributes(domain: DomainType, attributes: unknown): SchemaIssue[] {
+  return validateJsonSchema(attributesSchemas[domain], attributes, "attributes");
+}
 
 export function isDomainType(value: string): value is DomainType {
   return Object.hasOwn(metricsSchemas, value);

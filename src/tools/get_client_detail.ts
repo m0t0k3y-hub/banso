@@ -6,17 +6,16 @@ import {
   activeMessagesWithAuthor,
   findClient,
   loadProviderContext,
-  type ProgramRow,
   programVersions,
   trendRows,
 } from "../data/provider-data";
 import { dailyTrends } from "../domains";
-import { canonicalJson } from "../lib/idempotency";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolOk } from "../lib/tool-result";
 import { logCursor, parseLogQuery } from "./log-query";
+import { programChanges } from "./program-changes";
 import { clientNotFound, deactivationInfo, deactivationSchema, providerUnavailable } from "./provider-common";
 
 /** docs/detailed-design.md 4.8 */
@@ -191,18 +190,4 @@ export async function getClientDetail(db: D1Database, props: ProviderProps, args
     (result.next_cursor ? "続きがあります（next_cursor を cursor に渡す）。" : "") +
     (client.status === "deactivated" ? "この顧客は退会・契約終了済みです。" : "");
   return toolOk(result, summary);
-}
-
-/** 前の版との違い。項目が無い側は null にする。 */
-export function programChanges(before: ProgramRow | undefined, after: ProgramRow) {
-  const old = before?.attributes ?? {};
-  const changes: { field: string; old: unknown; new: unknown }[] = [];
-  for (const key of new Set([...Object.keys(old), ...Object.keys(after.attributes)])) {
-    const a = Object.hasOwn(old, key) ? old[key] : null;
-    const b = Object.hasOwn(after.attributes, key) ? after.attributes[key] : null;
-    if (canonicalJson(a) !== canonicalJson(b)) changes.push({ field: `attributes.${key}`, old: a, new: b });
-  }
-  const oldPlan = before?.plan_text ?? null;
-  if (oldPlan !== after.plan_text) changes.push({ field: "plan_text", old: oldPlan, new: after.plan_text });
-  return changes;
 }

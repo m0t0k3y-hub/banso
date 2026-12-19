@@ -20,6 +20,7 @@
 - **ツール結果**: `src/lib/tool-result.ts` の `toolOk` / `toolError` で返す（structuredContent＋text、エラーは `error_code` / `message` / `fix_hint` / `fields`）。各ツールに `outputSchema` と注釈（`readOnlyHint` / `destructiveHint`）を付ける。
 - **引数の検証**: SDKには `advertisedInputSchema(厳密なスキーマ)` を渡し、ツールの中で `parseToolInput` で検証する（`src/lib/tool-input.ts`）。SDKに弾かせると `VALIDATION_FAILED` の共通形にならないため。業種別の `metrics` / `attributes` は `schemas/` のJSON Schemaで検証する（`src/domains.ts`）。
 - **書き込み系**: `idempotency_key` で冪等化。確認が必要な操作は2段階呼び出し（1回目は通常結果で `status: "confirmation_required"`＋HMAC署名の `confirm_token`。`src/lib/confirm-token.ts`、鍵は `CONFIRM_TOKEN_SECRET`）。MRTR（`input_required`）と elicitation は使わない。
+- **事業者側の書き込み**: 2段階確認は `src/tools/two-step.ts` を使い、確認文の前提になった状態（目標の版、対象顧客の集合など）を `state` に入れる。自動の冪等キーは「同じ内容をもう一度行う」正当な操作まで再送とみなすので、「この値にする」だけの操作には使わない。業務の書き込みと結果の保存は `commitWithResult`（`src/lib/idempotency.ts`）でまとめる。
 - **日時とID**: 保存はUTCのISO 8601（`nowIso()`）、IDはUUIDv7（`uuidv7()`）。「今日」は `workspaces.timezone` で判定する。
 - **ログ**: 記録してよいのはツール名・結果ステータス・処理時間・エラー種別・ハッシュ化したID だけ。引数・`summary`・`metrics`・props・`confirm_token` は `console.log` にも出さない。
 - **D1の複数書き込み**は `DB.batch()` でまとめ、全件成功か0件にする。
@@ -50,6 +51,6 @@
 
 ## まだ無いもの（次に作る順）
 
-顧客側の5ツールと、事業者側の `list_clients_status`・`get_client_detail` は実装済み。
+全12ツール（顧客側5・事業者側7）は実装済み。
 
-1. 事業者側の残り5ツール（書き込み系）、レート制限バインディング（`/oauth/register` などの認可側も含めて検討）、Cron（冪等キー24時間・退会30日後の物理削除・`purgeExpiredData`）
+1. レート制限バインディング（`/oauth/register` などの認可側も含めて検討）、Cron（冪等キー24時間・退会30日後の物理削除・`purgeExpiredData`）

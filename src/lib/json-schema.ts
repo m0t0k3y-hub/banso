@@ -1,3 +1,5 @@
+import { isCalendarDate } from "./time";
+
 /**
  * 業種別スキーマ（schemas/）用の最小限の JSON Schema 検証器。
  * Workers では Ajv（実行時コード生成）が使えないため、使うキーワードだけを実装する。
@@ -16,6 +18,8 @@ export interface JsonSchema {
   minLength?: number;
   maxLength?: number;
   maxItems?: number;
+  /** 日付（YYYY-MM-DD）だけに対応 */
+  format?: "date";
   /** today_totals で1日合計する数値項目（docs/detailed-design.md 4.3 の★） */
   "x-daily-sum"?: true;
   /** カルテの推移で、その日の最新値を使う数値項目（docs/detailed-design.md 4.8） */
@@ -40,6 +44,7 @@ const SUPPORTED_KEYWORDS = new Set([
   "minLength",
   "maxLength",
   "maxItems",
+  "format",
   "x-daily-sum",
   "x-daily-latest",
 ]);
@@ -54,6 +59,7 @@ export function assertSupportedSchema(schema: unknown, where = "$"): asserts sch
     if (key === "additionalProperties" && value !== false) {
       throw new Error(`${where}: additionalProperties must be false`);
     }
+    if (key === "format" && value !== "date") throw new Error(`${where}: unsupported format "${String(value)}"`);
     if (key === "properties") {
       for (const [prop, sub] of Object.entries(value as Record<string, unknown>)) {
         assertSupportedSchema(sub, `${where}.${prop}`);
@@ -125,6 +131,9 @@ function validate(schema: JsonSchema, value: unknown, path: string, issues: Sche
       }
       if (schema.maxLength !== undefined && value.length > schema.maxLength) {
         issues.push({ path, message: `${schema.maxLength}文字以内にしてください` });
+      }
+      if (schema.format === "date" && !isCalendarDate(value)) {
+        issues.push({ path, message: "日付（例 2026-12-01）にしてください" });
       }
       return;
     }
