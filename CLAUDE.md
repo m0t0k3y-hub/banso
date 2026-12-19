@@ -31,6 +31,7 @@
 - 同意文は `src/auth/consent.ts`。文面を変えたら必ず `CONSENT_VERSION` を変える（旧版の顧客に再同意を求めるため）。
 - `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
+- `src/data/`: D1のクエリ。事業者側は必ず `provider-data.ts` の `clientScope`（オーナー＝店の全顧客、スタッフ＝担当だけ）を通す。顧客1人を扱うツールは、先に `findClient` で権限を確かめ、以降は返ってきた `ref` だけを使う。
 - `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
 - `skills/`: SKILL本文。`common/` は `server/discover` の instructions、`domains/` は `get_daily_briefing` で配る業種層（4,000字以内、テストで検査）。front matter の `version` を上げてから変更する。
 - `migrations/`: D1マイグレーション。既存ファイルは書き換えず、変更は新しい番号のファイルで追加する。
@@ -49,6 +50,6 @@
 
 ## まだ無いもの（次に作る順）
 
-顧客側の5ツールは実装済み。事業者側の7ツールは未実装。
+顧客側の5ツールと、事業者側の `list_clients_status`・`get_client_detail` は実装済み。
 
-1. 事業者ツール、レート制限バインディング（`/oauth/register` などの認可側も含めて検討）、Cron（冪等キー24時間・退会30日後の物理削除・`purgeExpiredData`）
+1. 事業者側の残り5ツール（書き込み系）、レート制限バインディング（`/oauth/register` などの認可側も含めて検討）、Cron（冪等キー24時間・退会30日後の物理削除・`purgeExpiredData`）

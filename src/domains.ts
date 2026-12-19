@@ -3,6 +3,7 @@ import commonMetrics from "../schemas/metrics/common.json";
 import englishMetrics from "../schemas/metrics/english.json";
 import fitnessMetrics from "../schemas/metrics/fitness.json";
 import { assertSupportedSchema, type JsonSchema, type SchemaIssue, validateJsonSchema } from "./lib/json-schema";
+import { localDate } from "./lib/time";
 import type { DomainType } from "./skills";
 
 /**
@@ -60,10 +61,14 @@ export function validateEntryMetrics(
 
 /** 業種ごとの「1日で合計する項目」（x-daily-sum）。カテゴリをまたいで重複を除き、定義順に並べる。 */
 export function dailySumKeys(domain: DomainType): string[] {
+  return markedKeys(domain, "x-daily-sum");
+}
+
+function markedKeys(domain: DomainType, mark: "x-daily-sum" | "x-daily-latest"): string[] {
   const keys = new Set<string>();
   for (const schema of Object.values(metricsSchemas[domain])) {
     for (const [name, prop] of Object.entries(schema.properties ?? {})) {
-      if (prop["x-daily-sum"]) keys.add(name);
+      if (prop[mark]) keys.add(name);
     }
   }
   return [...keys];
@@ -87,4 +92,43 @@ export function sumDailyTotals(domain: DomainType, metricsList: readonly unknown
   // 小数の足し算の誤差を丸める
   for (const key of keys) totals[key] = Math.round(totals[key]! * 100) / 100;
   return totals;
+}
+
+export type ConditionLevel = "normal" | "caution" | "urgent";
+const SEVERITY: Record<ConditionLevel, number> = { normal: 0, caution: 1, urgent: 2 };
+
+export interface DailyTrend {
+  date: string;
+  /** その日に記録のあった項目だけ。★は日合計、x-daily-latest はその日の最新値 */
+  metrics: Record<string, number>;
+  condition_level: ConditionLevel;
+}
+
+/**
+ * 記録（古い順）を日ごとに集計する（docs/detailed-design.md 4.8 の trends）。記録のない日は含めない。
+ * 記録のない項目は 0 とせず省く（体重だけ記録した日が「0 kcal」に見えないように）。
+ */
+export function dailyTrends(
+  domain: DomainType,
+  rows: readonly { recorded_at: string; condition_level: ConditionLevel; metrics: Record<string, unknown> | null }[],
+  timeZone: string,
+): DailyTrend[] {
+  const sums = dailySumKeys(domain);
+  const latest = markedKeys(domain, "x-daily-latest");
+  const days = new Map<string, DailyTrend>();
+  for (const row of rows) {
+    const date = localDate(Date.parse(row.recorded_at), timeZone);
+    let day = days.get(date);
+    if (!day) days.set(date, (day = { date, metrics: {}, condition_level: "normal" }));
+    if (SEVERITY[row.condition_level] > SEVERITY[day.condition_level]) day.condition_level = row.condition_level;
+    for (const key of sums) {
+      const v = row.metrics?.[key];
+      if (typeof v === "number") day.metrics[key] = Math.round(((day.metrics[key] ?? 0) + v) * 100) / 100;
+    }
+    for (const key of latest) {
+      const v = row.metrics?.[key];
+      if (typeof v === "number") day.metrics[key] = v;
+    }
+  }
+  return [...days.values()];
 }

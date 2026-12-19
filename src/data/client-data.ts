@@ -75,6 +75,12 @@ export async function loadClientContext(
   };
 }
 
+/**
+ * 対象の顧客。顧客用では props をそのまま渡す。
+ * 事業者用では findClient（provider-data.ts）で権限を確かめた顧客だけを渡す。
+ */
+export type ClientRef = Pick<ClientProps, "workspace_id" | "user_id">;
+
 export interface ActiveMessage {
   id: string;
   body: string;
@@ -86,7 +92,7 @@ export interface ActiveMessage {
 /** 有効な伝言・指導方針（期間内・取り消しなし）を登録日時の新しい順に（docs/detailed-design.md 3章） */
 export async function activeMessages(
   db: D1Database,
-  props: ClientProps,
+  ref: ClientRef,
   kind: "direct_note" | "ai_guidance",
   now: string,
   limit: number,
@@ -100,7 +106,7 @@ export async function activeMessages(
         ORDER BY created_at DESC, id DESC
         LIMIT ?`,
     )
-    .bind(props.workspace_id, props.user_id, kind, now, now, limit)
+    .bind(ref.workspace_id, ref.user_id, kind, now, now, limit)
     .all<ActiveMessage>();
   return results;
 }
@@ -113,7 +119,7 @@ export interface ProgramVersion {
 }
 
 /** 現在の目標（最新版。docs/detailed-design.md 2.3） */
-export async function latestProgram(db: D1Database, props: ClientProps): Promise<ProgramVersion | null> {
+export async function latestProgram(db: D1Database, ref: ClientRef): Promise<ProgramVersion | null> {
   const row = await db
     .prepare(
       `SELECT version, attributes_json, plan_text, created_at
@@ -122,7 +128,7 @@ export async function latestProgram(db: D1Database, props: ClientProps): Promise
         ORDER BY version DESC
         LIMIT 1`,
     )
-    .bind(props.workspace_id, props.user_id)
+    .bind(ref.workspace_id, ref.user_id)
     .first<{ version: number; attributes_json: string; plan_text: string | null; created_at: string }>();
   if (!row) return null;
   return {
@@ -145,7 +151,7 @@ export interface LogRow {
 /** [fromIso, toIso) の記録を新しい順に */
 export async function logsBetween(
   db: D1Database,
-  props: ClientProps,
+  ref: ClientRef,
   fromIso: string,
   toIso: string,
   limit: number,
@@ -158,7 +164,7 @@ export async function logsBetween(
         ORDER BY recorded_at DESC, id DESC
         LIMIT ?`,
     )
-    .bind(props.workspace_id, props.user_id, fromIso, toIso, limit)
+    .bind(ref.workspace_id, ref.user_id, fromIso, toIso, limit)
     .all<Omit<LogRow, "metrics"> & { metrics_json: string | null }>();
   return results.map(({ metrics_json, ...rest }) => ({
     ...rest,
@@ -169,7 +175,7 @@ export async function logsBetween(
 /** [fromIso, toIso) の記録の metrics だけ（日合計用。件数で切らない） */
 export async function metricsBetween(
   db: D1Database,
-  props: ClientProps,
+  ref: ClientRef,
   fromIso: string,
   toIso: string,
 ): Promise<unknown[]> {
@@ -180,7 +186,7 @@ export async function metricsBetween(
         WHERE workspace_id = ? AND client_id = ? AND recorded_at >= ? AND recorded_at < ?
           AND metrics_json IS NOT NULL`,
     )
-    .bind(props.workspace_id, props.user_id, fromIso, toIso)
+    .bind(ref.workspace_id, ref.user_id, fromIso, toIso)
     .all<{ metrics_json: string }>();
   return results.map((r) => JSON.parse(r.metrics_json) as unknown);
 }
@@ -202,11 +208,11 @@ export interface LogPageQuery {
 /** 記録を新しい順に1ページ読む。次のページがあれば hasMore。 */
 export async function logsPage(
   db: D1Database,
-  props: ClientProps,
+  ref: ClientRef,
   q: LogPageQuery,
 ): Promise<{ rows: FullLogRow[]; hasMore: boolean }> {
   const where = ["workspace_id = ?", "client_id = ?"];
-  const binds: (string | number)[] = [props.workspace_id, props.user_id];
+  const binds: (string | number)[] = [ref.workspace_id, ref.user_id];
   if (q.fromIso) {
     where.push("recorded_at >= ?");
     binds.push(q.fromIso);

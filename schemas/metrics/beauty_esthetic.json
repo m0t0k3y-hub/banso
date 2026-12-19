@@ -1,5 +1,5 @@
 {
-  "$comment": "beauty_esthetic の metrics（docs/detailed-design.md 4.3）。condition は common.json。",
+  "$comment": "beauty_esthetic の metrics（docs/detailed-design.md 4.3）。condition は common.json。x-daily-latest: true の項目はカルテの推移でその日の最新値を使う。",
   "categories": {
     "homecare": {
       "type": "object",
@@ -13,7 +13,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "moisture_self": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "moisture_self": { "type": "integer", "minimum": 1, "maximum": 5, "x-daily-latest": true },
         "concerns": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 100 } }
       }
     }

@@ -1,5 +1,5 @@
 {
-  "$comment": "fitness の metrics（docs/detailed-design.md 4.3）。condition は common.json。x-daily-sum: true の項目は today_totals で1日合計する。",
+  "$comment": "fitness の metrics（docs/detailed-design.md 4.3）。condition は common.json。x-daily-sum: true の項目は today_totals で1日合計し、x-daily-latest: true の項目はカルテの推移でその日の最新値を使う。",
   "categories": {
     "meal": {
       "type": "object",
@@ -40,8 +40,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "weight_kg": { "type": "number", "minimum": 20, "maximum": 300 },
-        "body_fat_pct": { "type": "number", "minimum": 1, "maximum": 70 }
+        "weight_kg": { "type": "number", "minimum": 20, "maximum": 300, "x-daily-latest": true },
+        "body_fat_pct": { "type": "number", "minimum": 1, "maximum": 70, "x-daily-latest": true }
       }
     }
   }

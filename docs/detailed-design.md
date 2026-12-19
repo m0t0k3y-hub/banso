@@ -12,6 +12,7 @@
 | 1.4 | 2026-12-19 | 決定18（停止中のワークスペースの顧客が使えるツール、4.1）を反映。 |
 | 1.5 | 2026-12-20 | 決定19（認可・招待受諾の補足）を反映し、8章を新設。別エンドポイント向けのトークンは `401` とする（6章）。 |
 | 1.6 | 2026-12-20 | 決定20（運営者CLI）を反映し、9章を新設。 |
+| 1.7 | 2026-12-20 | 決定21（`list_clients_status` / `get_client_detail` の補足、停止中の店の事業者）を反映（4.1・4.7・4.8・8章）。 |
 
 ## **本書の位置づけ**
 
@@ -188,6 +189,7 @@ CREATE TABLE invites (
 | **ページング** | 一覧系は既定20件・最大100件（`limit`）。続きは戻り値の `next_cursor` を次の呼び出しの `cursor` に渡す。`cursor` は不透明な文字列（内部的には並び順キーをBase64化したもの）。 |
 | **引数の検証** | SDKにはどんな引数も受け取る広いスキーマを渡し、ツールの中で厳密なスキーマで検証する。引数の形の誤り（必須の欠落、型・件数・文字数の違反など）も `VALIDATION_FAILED` の共通形で返すため（SDKに弾かせると共通形にならない）。`tools/list` に出す引数の定義は、厳密なスキーマから作ったJSON Schemaを載せ、型・上限・必須・説明を省かない。 |
 | **停止中のワークスペース（顧客側）** | `workspaces.status = 'suspended'` の間、顧客側ツールは `NOT_FOUND` を返す。ただし `get_my_records` と `request_withdrawal` は停止中も使える（本人の開示と削除の求めに応えるため）。 |
+| **停止中のワークスペース（事業者側）** | 停止中は、閲覧を含むすべての事業者側ツールが `NOT_FOUND` を返す。無効化された事業者も同じ。 |
 | **冪等性・2段階確認** | 書き込み系は任意引数 `idempotency_key`、確認が必要な操作は任意引数 `confirm_token` を持つ（基本設計4.3.4・4.3.6）。2段階確認の1回目はエラーではなく通常結果（`status: "confirmation_required"`、`preview`、`confirm_token`、`expires_at`）で返す。 |
 
 ## **4.2 get_daily_briefing（顧客・決定8）**
@@ -297,6 +299,9 @@ CREATE TABLE invites (
 * **戻り値（顧客ごと）**: `client_id`、`display_name`、`assigned_provider`（ID・名前）、`last_recorded_at`、`days_since_last_record`、`alert`（`urgent` / `caution` / `inactive` / `null`）、`latest_alert_summary`（直近7日の最も重い記録の `summary` 先頭100字）、`status`。退会済み・契約終了の顧客は `deactivated_at`、`deletion_scheduled_at`、`deactivation_reason`、`deactivated_by_role`（`client` / `provider`）を付ける。
 * **アラート判定**: 直近7日に `urgent` → `urgent`、直近7日に `caution` → `caution`、最終記録から `workspaces.inactivity_alert_days` 日以上（記録が一度もない場合は登録日から）→ `inactive`。
 * **並び順**: `urgent` → `caution` → `inactive` → その他。同じ区分内は最終記録が新しい順（`inactive` は古い順）。
+* **日数の数え方**: すべて店の日付で数える。「直近7日」は今日を含む7日間。`inactive` は、最終記録の日（なければ登録日）から今日までの日数が `inactivity_alert_days` 以上のとき。記録が一度もない顧客の `days_since_last_record` は `null`。
+* **退会済みの顧客**: アラートは付けず、`all` では最後に並べる。退会・契約終了から30日を過ぎた顧客は、物理削除の前でも一覧・カルテに出さない（`NOT_FOUND`）。
+* **名前の検索**: 空白（半角・全角）の有無と、英字の大文字・小文字を区別しない。
 
 ## **4.8 get_client_detail（事業者・決定11）**
 
@@ -307,7 +312,7 @@ CREATE TABLE invites (
   * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`valid_from`、`valid_until`、登録者）。取り消しに使う。
   * `program`: 最新版、および直近5版の履歴（版ごとに `changed_by`、`change_reason`、`created_at`、変更された項目の「旧値 → 新値」）。変更点はサーバーが前の版との差分で算出する。
   * `logs`: 期間内の記録（新しい順・全項目）、`next_cursor`
-  * `trends`: 日ごとの集計。★項目（4.3）は日合計、`weight_kg`・`body_fat_pct`・`moisture_self` はその日の最新値、`condition_level` はその日の最も重い値。記録のない日は含めない。
+  * `trends`: 日ごとの集計。★項目（4.3）は日合計、`weight_kg`・`body_fat_pct`・`moisture_self` はその日の最新値、`condition_level` はその日の最も重い値。記録のない日は含めず、記録のない項目は `0` とせず省く。範囲は常に今日までの `trend_days` 日間で、`from` / `to` / `category` の影響を受けない。最新値を使う項目は、スキーマに `x-daily-latest: true` で示す。
 
 ## **4.9 update_client_program（事業者・決定12）**
 
@@ -402,7 +407,7 @@ CREATE TABLE invites (
 | **トークンの更新** | 更新のたびにD1の現在の利用者から `props` を作り直す。無効化済みの利用者は更新できない（`invalid_grant`）。 |
 | **招待を受諾できる条件** | 未使用・期限内で、ワークスペースが `active`、顧客の招待なら担当事業者が `active` であること。招待リンクは開いただけでは使用済みにならない。 |
 | **登録済みのLINE / Googleアカウント** | 新しい招待は使えない。退会・契約終了から物理削除まで（30日間）も同じ。 |
-| **停止中のワークスペース** | 顧客も事業者もログインはできる。使えるツールは、顧客側は4.1のとおり。事業者側は事業者ツールの実装時に決める。 |
+| **停止中のワークスペース** | 顧客も事業者もログインはできる。使えるツールは、顧客側は4.1のとおり。事業者側はどのツールも使えない（4.1）。 |
 
 # **9. 運営者CLI（決定20）**
 
@@ -444,3 +449,4 @@ CREATE TABLE invites (
 | 18 | 2026-12-19 | 停止中の店の顧客 | 店が停止中でも `get_my_records` と `request_withdrawal` は使える。他の顧客側ツールは `NOT_FOUND`。 |
 | 19 | 2026-12-20 | 認可・招待受諾の補足 | 8章の案で確定。別エンドポイント向けのトークンは401、認可は30日固定、同意文は下書き（公開前に専門家が確認）。 |
 | 20 | 2026-12-20 | 運営者CLI | 9章の案で確定。退会済みの顧客だけが残る担当は無効化可、復旧時に元の担当が無効なら替え先を必須、オーナーの無効化は対象外、CLIによる無効化の `deactivated_by` はNULL。 |
+| 21 | 2026-12-20 | 事業者の閲覧ツールの補足 | 停止中の店の事業者は全ツール不可、退会から30日を過ぎた顧客は出さない、日数は店の日付で数える、退会済みは最後に並べアラートなし、名前検索は空白と大小文字を区別しない、推移は記録のない項目を省き常に今日までの `trend_days` 日間。 |

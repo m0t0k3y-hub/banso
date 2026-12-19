@@ -18,6 +18,8 @@ export interface JsonSchema {
   maxItems?: number;
   /** today_totals で1日合計する数値項目（docs/detailed-design.md 4.3 の★） */
   "x-daily-sum"?: true;
+  /** カルテの推移で、その日の最新値を使う数値項目（docs/detailed-design.md 4.8） */
+  "x-daily-latest"?: true;
 }
 
 export interface SchemaIssue {
@@ -39,6 +41,7 @@ const SUPPORTED_KEYWORDS = new Set([
   "maxLength",
   "maxItems",
   "x-daily-sum",
+  "x-daily-latest",
 ]);
 
 /** スキーマが本検証器の対応範囲だけで書かれているか検査する。違反があれば例外。 */
