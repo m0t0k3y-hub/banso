@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "banso",
+  // いまは試験用（staging）の設定。本番は独自ドメインが決まってから、別の D1 / KV で用意する
+  "name": "banso-staging",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   // nodejs_compat: getMcpAuthContext() が AsyncLocalStorage を使う
@@ -15,9 +16,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "banso",
-      // 本番用は `wrangler d1 create banso` で作成し、出力された ID に置き換える
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_name": "banso-staging",
+      "database_id": "bd1f321a-187a-41a5-8308-4cdfdeae86de",
       "migrations_dir": "migrations"
     }
   ],
@@ -26,8 +26,7 @@
   "kv_namespaces": [
     {
       "binding": "OAUTH_KV",
-      // 本番用は `wrangler kv namespace create OAUTH_KV` で作成し、出力された ID に置き換える
-      "id": "00000000000000000000000000000000"
+      "id": "10a895d6c89a4c2bab8577a62dd8b417"
     }
   ],
 
@@ -61,7 +60,7 @@
 
   "vars": {
     // 公開 URL のオリジン。OAuth の issuer・トークンの宛先・IdP のコールバック URL がここから決まる。
-    // デプロイ前に本番のドメインへ置き換える（変えると発行済みのトークンは使えなくなる）。
-    "PUBLIC_ORIGIN": "https://banso.example.com"
+    // 本番では独自ドメインに置き換える（変えると発行済みのトークンは使えなくなる）。
+    "PUBLIC_ORIGIN": "https://banso-staging.m0t0k3y.workers.dev"
   }
 }
