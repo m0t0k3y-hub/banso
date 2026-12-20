@@ -110,7 +110,8 @@ describe("件数の記録", () => {
     await settled("error", 1);
   });
 
-  it("認証の失敗は、不正なトークンだけを数える。トークンなしの401と、招待の期限切れは数えない", async () => {
+  it("認証の失敗は、不正なトークンだけを数える。トークンなしの401と、招待の期限切れは数えない。ログには場所と状態コードだけを残す", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const open = (path: string, headers: Record<string, string> = {}) =>
       exports.default.fetch(new Request(`http://localhost${path}`, { headers: { Host: "localhost", "CF-Connecting-IP": randomIp(), ...headers } }));
     expect((await open("/mcp/client")).status).toBe(401);
@@ -118,6 +119,14 @@ describe("件数の記録", () => {
     expect((await open("/mcp/client", { Authorization: "Bearer bad" })).status).toBe(401);
     expect((await postToken({ grant_type: "refresh_token", refresh_token: "x" })).status).toBeLessThan(500);
     expect((await open("/callback/line?state=x&code=y")).status).toBe(400);
-    await settled("auth_failure", 3);
+    expect((await open("/callback/secret-path?code=y")).status).toBe(404);
+    await settled("auth_failure", 4);
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((line) => line.includes('"auth_failure"'));
+    expect(lines.map((line) => JSON.parse(line)).sort((a, b) => a.route.localeCompare(b.route))).toEqual([
+      { event: "auth_failure", route: "/callback/line", status: 400 },
+      { event: "auth_failure", route: "/mcp/client", status: 401 },
+      { event: "auth_failure", route: "/oauth/token", status: expect.any(Number) },
+      { event: "auth_failure", route: "other", status: 404 },
+    ]);
   });
 });
