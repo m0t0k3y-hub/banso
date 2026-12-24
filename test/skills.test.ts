@@ -1,10 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { DOMAIN_SKILL_MAX_CHARS, domainSkills, parseSkill } from "../src/skills";
+import { attributeKeysOf, metricsSchemas } from "../src/domains";
+import { DOMAIN_SKILL_MAX_CHARS, type DomainType, domainSkills, parseSkill } from "../src/skills";
 
 describe("SKILL", () => {
   it.each(Object.entries(domainSkills))("業種層 %s は %s 文字以内", (_domain, skill) => {
     expect(skill.text.length).toBeLessThanOrEqual(DOMAIN_SKILL_MAX_CHARS);
     expect(skill.version).toMatch(/\S/);
+  });
+
+  it.each(Object.keys(domainSkills) as DomainType[])("業種層 %s の記録項目はスキーマと一致し、TODO が残っていない", (domain) => {
+    const { text } = domainSkills[domain];
+    expect(text).not.toContain("TODO");
+    for (const level of ["normal", "caution", "urgent"]) expect(text).toContain(`- ${level}:`);
+    for (const [category, schema] of Object.entries(metricsSchemas[domain])) {
+      const line = text.split("\n").find((l) => l.startsWith(`- \`${category}\`（`));
+      expect(line, category).toBeDefined();
+      for (const name of Object.keys(schema.properties ?? {})) expect(line, category).toContain(`\`${name}\``);
+    }
+    // 目標・属性として挙げた名前が実在すること
+    const attributes = [...text.matchAll(/`(?:program\.attributes\.)?((?:target|recent_treatment|weakness|injur|allerg|current_regimen)\w*)`/g)];
+    expect(attributes.length).toBeGreaterThan(0);
+    for (const [, name] of attributes) expect(attributeKeysOf(domain)).toContain(name);
   });
 
   it("front matter がないと失敗する", () => {

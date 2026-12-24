@@ -6,6 +6,7 @@ import { registerGetDailyBriefing } from "../tools/get_daily_briefing";
 import { registerGetMyRecords } from "../tools/get_my_records";
 import { registerRecordDailyActivity } from "../tools/record_daily_activity";
 import { registerRequestWithdrawal } from "../tools/request_withdrawal";
+import { registerDirectNotesUi } from "../ui/direct-notes";
 import { SERVER_VERSION } from "../version";
 
 /**
@@ -18,6 +19,7 @@ export function createClientServer(props: ClientProps, env: Env): McpServer {
     { instructions: commonSkills.client.text, capabilities: { tools: { listChanged: false } } },
   );
   registerClientTools(server, props, env);
+  registerDirectNotesUi(server);
   return server;
 }
 
