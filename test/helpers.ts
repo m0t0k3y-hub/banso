@@ -114,6 +114,7 @@ export async function mcpModern(
   method: string,
   params: Record<string, unknown> = {},
   name?: string,
+  clientCapabilities: Record<string, unknown> = {},
 ): Promise<Response> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -132,7 +133,7 @@ export async function mcpModern(
       ...params,
       _meta: {
         "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
-        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientCapabilities": clientCapabilities,
         "io.modelcontextprotocol/clientInfo": { name: "test", version: "0.0.0" },
       },
     },

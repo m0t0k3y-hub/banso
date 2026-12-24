@@ -10,8 +10,8 @@
   // 呼び出しログにはリクエスト URL（招待トークンや認可コード）が入るため残さない（docs/basic-design.md 6.7）
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
 
-  // SKILL本文（skills/**/*.md）を文字列として import する
-  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+  // SKILL本文（skills/**/*.md）と MCP Apps の画面（src/ui/*.html）を文字列として import する
+  "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html"], "fallthrough": true }],
 
   "d1_databases": [
     {

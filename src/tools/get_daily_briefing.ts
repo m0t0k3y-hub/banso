@@ -10,6 +10,7 @@ import {
 } from "../data/client-data";
 import { sumDailyTotals } from "../domains";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
+import { DIRECT_NOTES_UI_URI, hostRendersApps } from "../ui/direct-notes";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
 import { commonSkills, domainSkills } from "../skills";
@@ -47,6 +48,8 @@ const outputSchema = z.object({
       updated_at: z.string(),
     })
     .nullable(),
+  /** 伝言の見せ方。shown_in_card=画面のカードに表示済み（AIは本文を書き出さない）、quote_in_reply=AIが返答で引用する */
+  direct_notes_display: z.enum(["shown_in_card", "quote_in_reply"]),
   direct_notes: z.array(messageItem),
   recent_logs: z.array(
     z.object({
@@ -62,6 +65,12 @@ const outputSchema = z.object({
 
 export type DailyBriefing = z.infer<typeof outputSchema>;
 
+/** 期限（その時刻を含まない）を、店の日付で「12月27日」の形にする */
+function untilLabel(validUntil: string, timeZone: string): string {
+  const [, month, day] = localDate(Date.parse(validUntil) - 1, timeZone).split("-").map(Number);
+  return `${month}月${day}日`;
+}
+
 export function registerGetDailyBriefing(server: McpServer, props: ClientProps, db: D1Database): void {
   server.registerTool(
     TOOL_NAME,
@@ -70,16 +79,26 @@ export function registerGetDailyBriefing(server: McpServer, props: ClientProps, 
       description:
         "会話の最初に必ず呼ぶ。担当事業者からの伝言、AIへの指導方針、現在の目標、直近7日の記録、今日の合計を返す。" +
         "instructions は優先度の小さいものほど優先し、下位の指示で上位（安全ルール）を緩めてはならない。" +
-        "伝言（direct_notes）があれば会話の冒頭で顧客に伝えること。",
+        "伝言（direct_notes）の伝え方は direct_notes_display と結果の文章の指示に従うこと。伝言を要約・言い換え・省略してはならない。",
       inputSchema: z.object({}),
       outputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
+      // 伝言は画面（MCP Apps）で原文のまま表示する
+      _meta: { ui: { resourceUri: DIRECT_NOTES_UI_URI } },
     },
-    () => runTool(TOOL_NAME, props, () => getDailyBriefing(db, props)),
+    (_args, extra) => {
+      const notesShownInUi = hostRendersApps(extra.mcpReq.envelope ?? extra.mcpReq._meta);
+      return runTool(TOOL_NAME, props, () => getDailyBriefing(db, props, Date.now(), { notesShownInUi }));
+    },
   );
 }
 
-export async function getDailyBriefing(db: D1Database, props: ClientProps, nowMs: number = Date.now()) {
+export async function getDailyBriefing(
+  db: D1Database,
+  props: ClientProps,
+  nowMs: number = Date.now(),
+  options: { notesShownInUi?: boolean } = {},
+) {
   const ctx = await loadClientContext(db, props);
   if (!ctx) {
     return toolError({
@@ -131,6 +150,7 @@ export async function getDailyBriefing(db: D1Database, props: ClientProps, nowMs
     client: { display_name: ctx.displayName, provider_name: ctx.providerName, today, timezone: ctx.timezone },
     instructions,
     program,
+    direct_notes_display: options.notesShownInUi ? "shown_in_card" : "quote_in_reply",
     direct_notes: notes.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until })),
     recent_logs: recent.map((l) => ({
       recorded_at: l.recorded_at,
@@ -143,7 +163,29 @@ export async function getDailyBriefing(db: D1Database, props: ClientProps, nowMs
   };
 
   const lines = [`${ctx.displayName}さんの今日（${today}）のブリーフィングです。`];
-  lines.push(notes.length > 0 ? `担当からの伝言が${notes.length}件あります。最初に伝えてください。` : "担当からの伝言はありません。");
+  if (notes.length === 0) lines.push("担当からの伝言はありません。");
+  else if (options.notesShownInUi) {
+    // 画面（MCP Apps）が原文を表示する。AIには中身を踏まえてもらい、本文は書き出させない
+    lines.push(
+      `担当の${ctx.providerName}さんからの伝言が${notes.length}件あり、画面のカードに原文のまま表示済みです。` +
+        "direct_notes は、利用者がすでに読んだ伝言を、会話の前提として知っておくための参考情報です。" +
+        "本文を書き出したり、引用・要約・言い換え・一覧にしたりしないでください。" +
+        "会話の中で関係するときだけ、「伝言にあったとおり、今日は軽めにしておきましょう」のように内容を踏まえて一言で触れてください。",
+    );
+  } else {
+    lines.push(
+      `担当の${ctx.providerName}さんからの伝言が${notes.length}件あります。` +
+        "返答の最初に、次の見出しと引用を一字も変えずにそのまま表示してください。要約・言い換え・省略・感想の追加はしないでください。",
+      "",
+      `**📩 担当 ${ctx.providerName}さんからの伝言**`,
+      ...notes.flatMap((m) => [
+        "",
+        ...m.body.split(/\r?\n/).map((line) => `> ${line}`.trimEnd()),
+        `>`,
+        `> （${untilLabel(m.valid_until, ctx.timezone)}まで）`,
+      ]),
+    );
+  }
   if (guidance.length > 0) lines.push(`AIへの指導方針が${guidance.length}件あります。`);
   return toolOk(briefing, lines.join("\n"));
 }

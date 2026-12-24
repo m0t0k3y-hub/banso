@@ -142,6 +142,23 @@ describe("get_daily_briefing（docs/detailed-design.md 4.2）", () => {
     ]);
   });
 
+  it("AIが要約しないよう、伝言の本文は見出し付きの引用で文章にもそのまま入れる", async () => {
+    // 期限は東京の 12/27 いっぱい（12/27 15:00Z）
+    await insertMessage(s.clientId, "direct_note", "膝に負担をかけないように。\n\n水曜は休みです", { untilMs: Date.parse("2027-01-27T15:00:00Z") });
+    const r = await callTool<DailyBriefing>("/mcp/client", s.clientId, "get_daily_briefing");
+    const text = r.content.map((c) => c.text).join("\n");
+    expect(text).toContain("一字も変えずに");
+    expect(text).toContain("**📩 担当 田中 健さんからの伝言**\n\n> 膝に負担をかけないように。\n>\n> 水曜は休みです\n>\n> （1月27日まで）");
+  });
+
+  it("伝言がなければ、引用は入れない", async () => {
+    const r = await callTool<DailyBriefing>("/mcp/client", s.clientId, "get_daily_briefing");
+    const text = r.content.map((c) => c.text).join("\n");
+    expect(text).toContain("担当からの伝言はありません。");
+    expect(text).not.toContain("📩");
+    expect(text).not.toMatch(/^>/m);
+  });
+
   it("他の顧客の伝言・記録は含まない", async () => {
     const other = await addClient(s.workspaceId, s.ownerId);
     await insertMessage(other, "direct_note", "鈴木さんへの伝言");
@@ -226,11 +243,12 @@ describe("record_daily_activity（docs/detailed-design.md 4.3）", () => {
   });
 
   it("タイムゾーンなしの recorded_at はワークスペースの時刻として保存する", async () => {
+    const at = Date.now() - 2 * HOUR;
     const r = await callTool<{ saved: { recorded_at: string }[] }>("/mcp/client", s.clientId, "record_daily_activity", {
-      entries: [{ category: "meal", summary: "夕食", condition_level: "normal", recorded_at: tokyoWallTime(Date.now() - 2 * HOUR) }],
+      entries: [{ category: "meal", summary: "夕食", condition_level: "normal", recorded_at: tokyoWallTime(at) }],
     });
     expect(r.isError).toBeFalsy();
-    expect(r.structuredContent.saved[0]!.recorded_at).toBe(msToIso(Math.floor((Date.now() - 2 * HOUR) / 60_000) * 60_000));
+    expect(r.structuredContent.saved[0]!.recorded_at).toBe(msToIso(Math.floor(at / 60_000) * 60_000));
   });
 
   it("未来（+1時間超）と30日より前の日時は拒否する", async () => {
