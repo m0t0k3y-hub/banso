@@ -45,7 +45,7 @@ const entrySchema = z.object({
     .describe("カテゴリごとの数値・項目。項目はすべて任意で、定義外の項目は拒否される（業種層SKILLを参照）。"),
   condition_level: z
     .enum(["normal", "caution", "urgent"])
-    .describe("体調レベル。normal=問題なし、caution=軽い痛みや不調、urgent=強い痛み・腫れ・ケガなど要対応。詳しい基準は業種層SKILLに従い、迷ったら重いほうを選ぶ。"),
+    .describe("体調レベル。normal=問題なし、caution=軽い痛みや不調、urgent=強い痛み・腫れ・ケガなど要対応。この記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない。詳しい基準は業種層SKILLに従い、その内容の中で迷ったら重いほうを選ぶ。"),
 });
 
 /** 厳密な引数スキーマ。SDK には advertisedInputSchema で広げて渡し、ツールの中でこれで検証する。 */
