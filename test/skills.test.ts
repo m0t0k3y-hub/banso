@@ -12,6 +12,8 @@ describe("SKILL", () => {
     const { text } = domainSkills[domain];
     expect(text).not.toContain("TODO");
     for (const level of ["normal", "caution", "urgent"]) expect(text).toContain(`- ${level}:`);
+    // 体調はその記録の内容だけで判定し、会話のほかの出来事を引き継がない（食事の記録が urgent になった件）
+    expect(text).toContain("その記録に書く内容だけ");
     for (const [category, schema] of Object.entries(metricsSchemas[domain])) {
       const line = text.split("\n").find((l) => l.startsWith(`- \`${category}\`（`));
       expect(line, category).toBeDefined();
