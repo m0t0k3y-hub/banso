@@ -14,6 +14,7 @@ import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolOk } from "../lib/tool-result";
+import { stampOf, stampSchema } from "../stamps";
 import { logCursor, parseLogQuery } from "./log-query";
 import { programChanges } from "./program-changes";
 import { clientNotFound, deactivationInfo, deactivationSchema, providerUnavailable } from "./provider-common";
@@ -65,6 +66,7 @@ const outputSchema = z.object({
       id: z.string(),
       kind: z.enum(["direct_note", "ai_guidance"]),
       body: z.string(),
+      stamp: stampSchema.nullable(),
       valid_from: z.string(),
       valid_until: z.string(),
       created_by: z.string(),
@@ -162,7 +164,15 @@ export async function getClientDetail(db: D1Database, props: ProviderProps, args
       ...deactivationInfo(client),
     },
     provider_note: client.provider_note,
-    active_messages: messages,
+    active_messages: messages.map((m) => ({
+      id: m.id,
+      kind: m.kind,
+      body: m.body,
+      stamp: stampOf(m),
+      valid_from: m.valid_from,
+      valid_until: m.valid_until,
+      created_by: m.created_by,
+    })),
     program: {
       current: current
         ? {

@@ -2,12 +2,14 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
 import { findMessage, loadProviderContext, type MessagePeriod, messagePeriods, type ProviderContext } from "../data/provider-data";
+import { findShopStamp } from "../data/stamps";
 import { commitWithResult, findStoredResult, idempotencyKey } from "../lib/idempotency";
 import { uuidv7 } from "../lib/ids";
 import { addDays, isCalendarDate, localDate, msToIso, parseClientDateTime, parseRangeBound, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
+import { commonStamp, isCommonStamp, shopStamp, STAMP_IDS, STAMPS, type Stamp, stampSchema, stampText } from "../stamps";
 import { providerUnavailable, requireActiveClient, validationFailed } from "./provider-common";
 
 /** docs/detailed-design.md 4.10・3章 */
@@ -24,6 +26,15 @@ const inputSchema = z.object({
     .optional()
     .describe("create で必須。direct_note は顧客本人に伝える伝言、ai_guidance は顧客側のAIへの指導方針。"),
   body: z.string().trim().min(1).max(500).optional().describe("create で必須。本文（500字まで）。どちらの種類も顧客が読む可能性がある。"),
+  stamp: z
+    .string()
+    .max(36)
+    .optional()
+    .describe(
+      "direct_note に添えるスタンプ（任意・1つ）。利用者が頼んだとき、または提案に同意したときだけ付ける。" +
+        STAMP_IDS.map((id) => `${id}=${STAMPS[id].emoji}${STAMPS[id].label}（${STAMPS[id].use}）`).join("、") +
+        "。お店が登録した画像は list_stamps の shop_stamps の id を指定する。",
+    ),
   valid_from: z.string().optional().describe("いつから有効か。日付または ISO 8601 の日時。省略時は今から。"),
   valid_until: z
     .string()
@@ -43,6 +54,7 @@ const outputSchema = z.object({
       client_id: z.string(),
       kind: z.enum(["direct_note", "ai_guidance"]),
       body: z.string(),
+      stamp: stampSchema.nullable(),
       valid_from: z.string(),
       valid_until: z.string(),
     })
@@ -62,6 +74,7 @@ export function registerSetTimedMessage(server: McpServer, props: ProviderProps,
       title: "期間つきの伝言・指導方針",
       description:
         "顧客への伝言（direct_note）や、顧客側のAIへの指導方針（ai_guidance）を期間つきで登録する。取り消しもできる。" +
+        "伝言には、気持ちを伝えるスタンプ（stamp）を1つ添えられる。" +
         "ai_guidance も顧客が読む可能性がある。顧客への評価や内部メモは書かず、update_client_program の provider_note を使うこと。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
@@ -82,6 +95,9 @@ export async function setTimedMessage(db: D1Database, props: ProviderProps, args
   const missing = required.filter((field) => args[field] === undefined);
   if (missing.length > 0) {
     return validationFailed(missing.map((path) => ({ path, message: `action が ${args.action} のときは必須です` })));
+  }
+  if (args.action === "create" && args.kind === "ai_guidance" && args.stamp !== undefined) {
+    return validationFailed([{ path: "stamp", message: "スタンプを付けられるのは direct_note だけです" }]);
   }
   return args.action === "create"
     ? create(db, props, ctx, args as Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>, nowMs)
@@ -122,11 +138,22 @@ async function create(
   }
   if (from === null || until === null || issues.length > 0) return validationFailed(issues);
 
+  const stamp = args.stamp === undefined ? null : await findStamp(db, props, args.stamp);
+  if (args.stamp !== undefined && !stamp) {
+    return toolError({
+      code: "NOT_FOUND",
+      message: "スタンプが見つかりません。",
+      fixHint: "list_stamps を呼び、返ってきたスタンプの id を指定してください。",
+      fields: ["stamp"],
+    });
+  }
+
   const message = {
     id: uuidv7(nowMs),
     client_id: args.client_id,
     kind: args.kind,
     body: args.body,
+    stamp,
     // 過去の開始日時は、登録した時点からにする
     valid_from: msToIso(Math.max(from, nowMs)),
     valid_until: msToIso(until),
@@ -149,12 +176,19 @@ async function create(
   };
   const insert = db
     .prepare(
-      `INSERT INTO timed_messages (id, workspace_id, client_id, kind, body, valid_from, valid_until, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO timed_messages (id, workspace_id, client_id, kind, body, stamp, valid_from, valid_until, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(message.id, ref.workspace_id, ref.user_id, message.kind, message.body, message.valid_from, message.valid_until, props.user_id, now);
+    .bind(message.id, ref.workspace_id, ref.user_id, message.kind, message.body, args.stamp ?? null, message.valid_from, message.valid_until, props.user_id, now);
   const saved = await commitWithResult(db, [insert], { key, userId: props.user_id, toolName: TOOL_NAME, result }, nowMs);
-  return toolOk(saved, `${target.client.display_name}さんに登録しました。`);
+  return toolOk(saved, `${target.client.display_name}さんに登録しました。${stamp ? `スタンプは「${stampText(stamp)}」です。` : ""}`);
+}
+
+/** 共通のスタンプか、自分の店の画像 */
+async function findStamp(db: D1Database, props: ProviderProps, id: string): Promise<Stamp | null> {
+  if (isCommonStamp(id)) return commonStamp(id);
+  const shop = await findShopStamp(db, props.workspace_id, id);
+  return shop && shopStamp(shop.id, shop.label);
 }
 
 /** 取り消しは何度呼んでも同じ結果になる（最初の取り消し日時を返す）ので、冪等キーは要らない */

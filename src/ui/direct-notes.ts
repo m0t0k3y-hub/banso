@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { ORIGIN } from "../auth/server";
 import html from "./direct-notes.html";
 
 /**
@@ -6,11 +7,11 @@ import html from "./direct-notes.html";
  * get_daily_briefing の結果をこの画面で表示する。対応していないAIアプリでは、結果の文章（引用）で伝える。
  * 中身を変えたら URI の版も上げる（AIアプリが画面をキャッシュするため）。
  */
-export const DIRECT_NOTES_UI_URI = "ui://banso/direct-notes-v1.html";
+export const DIRECT_NOTES_UI_URI = "ui://banso/direct-notes-v2.html";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 
-/** 外部への通信・外部ファイルの読み込み・埋め込みは一切許さない */
-const UI_META = { ui: { csp: { connectDomains: [], resourceDomains: [], frameDomains: [] }, prefersBorder: false } };
+/** 読み込めるのは、お店のスタンプ画像（自分のサーバー）だけ。通信と埋め込みは一切許さない */
+const UI_META = { ui: { csp: { connectDomains: [], resourceDomains: [ORIGIN], frameDomains: [] }, prefersBorder: false } };
 
 const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
 const UI_EXTENSION = "io.modelcontextprotocol/ui";

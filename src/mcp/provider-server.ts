@@ -5,6 +5,7 @@ import { registerCreateInvite } from "../tools/create_invite";
 import { registerEndClientContract } from "../tools/end_client_contract";
 import { registerGetClientDetail } from "../tools/get_client_detail";
 import { registerListClientsStatus } from "../tools/list_clients_status";
+import { registerListStamps } from "../tools/list_stamps";
 import { registerReassignClient } from "../tools/reassign_client";
 import { registerSetTimedMessage } from "../tools/set_timed_message";
 import { registerUpdateClientProgram } from "../tools/update_client_program";
@@ -23,7 +24,7 @@ export function createProviderServer(props: ProviderProps, env: Env): McpServer 
 }
 
 /**
- * 事業者用ツール（docs/detailed-design.md 4.7〜4.13）。登録順 = tools/list の順。
+ * 事業者用ツール（docs/detailed-design.md 4.7〜4.15）。登録順 = tools/list の順。
  * スコープ: staff は `assigned_provider_id = props.user_id`、owner は `workspace_id = props.workspace_id` のみ（docs/basic-design.md 6.1）。
  * provider_role は props からのみ取得する。
  */
@@ -32,6 +33,7 @@ function registerProviderTools(server: McpServer, props: ProviderProps, env: Env
   registerGetClientDetail(server, props, env.DB);
   registerUpdateClientProgram(server, props, env);
   registerSetTimedMessage(server, props, env.DB);
+  registerListStamps(server, props, env);
   registerCreateInvite(server, props, env.DB);
   registerEndClientContract(server, props, env);
   registerReassignClient(server, props, env);

@@ -54,7 +54,7 @@ export function confirmInvalid() {
   });
 }
 
-async function importKey(secret: string): Promise<CryptoKey> {
+export async function importKey(secret: string): Promise<CryptoKey> {
   // 鍵の設定漏れのまま、推測できる鍵で署名しない
   if (!secret || secret.length < MIN_SECRET_LENGTH) throw new Error("CONFIRM_TOKEN_SECRET is missing or too short");
   return crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [

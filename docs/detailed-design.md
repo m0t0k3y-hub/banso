@@ -20,6 +20,7 @@
 | 1.12 | 2026-12-24 | 決定26（伝言を原文のまま表示する、MCP Appsのカード）を反映（4.2）し、12章を新設。 |
 | 1.13 | 2026-12-24 | 決定27（体調レベルは記録ごとに判定する）を反映（4.3）。 |
 | 1.14 | 2026-12-24 | 決定28（業種層SKILLの構成と内容）を反映し、13章を新設。 |
+| 1.15 | 2026-12-26 | 決定29・30（伝言のスタンプ、お店の画像）を反映（2.4・4.2・4.5・4.8・4.10・5章・12章）し、2.6・4.15・14章を新設。 |
 
 ## **本書の位置づけ**
 
@@ -141,6 +142,7 @@ CREATE TABLE timed_messages (
     revoked_at TEXT,                     -- 取り消し日時。行は消さない
     revoked_by TEXT REFERENCES users(id),
     created_at TEXT NOT NULL,
+    stamp TEXT CHECK (stamp IS NULL OR kind = 'direct_note'), -- 14章。共通スタンプの id か workspace_stamps.id
     CHECK (valid_from < valid_until)
 );
 CREATE INDEX idx_timed_messages_client ON timed_messages (workspace_id, client_id, kind, valid_until);
@@ -170,6 +172,25 @@ CREATE TABLE invites (
 ```
 
 `daily_logs`（基本設計6.4）と `idempotency_keys`（基本設計4.3.4）は基本設計書の定義を使い、日時列の型のみ `TEXT`（UTC ISO 8601）に読み替える。`daily_logs.client_id` と `idempotency_keys.user_id` には `ON DELETE CASCADE` を付ける。
+
+## **2.6 workspace_stamps（決定30）**
+
+```sql
+CREATE TABLE workspace_stamps (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 12),
+    image BLOB CHECK (image IS NULL OR length(image) <= 524288),  -- PNG
+    created_by TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    deleted_at TEXT,
+    CHECK ((image IS NULL) = (deleted_at IS NOT NULL))
+);
+CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, deleted_at);
+```
+
+* 画像は縮小済みで小さいため、別の保存先（R2など）を増やさずD1に置く。
+* 削除は画像を `NULL` にして `deleted_at` を記録する。送信済みの伝言が言葉（`label`）を参照するので、行は残す。
 
 # **3. 伝言・指導方針が重なった場合の扱い（決定5）**
 
@@ -220,14 +241,14 @@ CREATE TABLE invites (
   ],
   "program": { "version": 3, "attributes": { "target_kcal": 2100, "protein_g": 140 }, "plan_text": "...", "updated_at": "..." },
   "direct_notes_display": "shown_in_card",
-  "direct_notes": [ { "id": "...", "text": "水曜まで膝に負担のかかる種目は控えましょう", "valid_until": "..." } ],
+  "direct_notes": [ { "id": "...", "text": "水曜まで膝に負担のかかる種目は控えましょう", "valid_until": "...", "stamp": { "id": "takecare", "label": "お大事に", "emoji": "🩹", "image_url": null } } ],
   "recent_logs": [ { "recorded_at": "...", "category": "meal", "summary": "...", "condition_level": "normal", "metrics": { "kcal": 650 } } ],
   "today_totals": { "kcal": 1250, "protein_g": 72, "fat_g": 40, "carb_g": 150 }
 }
 ```
 
 * `instructions`: 指示の4層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。指導方針は新しい順・最大5件。
-* `direct_notes`: 有効な伝言を新しい順・最大5件。
+* `direct_notes`: 有効な伝言を新しい順・最大5件。`stamp` は添えられたスタンプ（14章）で、なければ `null`。
 * `direct_notes_display`: 伝言の見せ方（決定26、12章）。`shown_in_card`＝画面のカードに原文のまま表示済み、`quote_in_reply`＝AIが返答の最初に引用で表示する。
 * 結果の文章（`content` のテキスト）は伝言の見せ方で出し分ける（12章）。
 * `recent_logs`: 直近7日（ワークスペースの日付基準）の記録を新しい順・最大20件。`summary`・`category`・`condition_level`・`metrics` のみの簡潔な形。
@@ -292,7 +313,7 @@ CREATE TABLE invites (
 ## **4.5 get_my_records（顧客・決定10）**
 
 * **引数**: `from` / `to`（任意。日付またはISO 8601）、`category`（任意）、`limit`（既定20・最大100）、`cursor`。読み取り専用。
-* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針）、`logs`（新しい順。全項目）、`next_cursor`。
+* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針。スタンプを含む）、`logs`（新しい順。全項目）、`next_cursor`。
 * 期間（決定17）: `from` / `to` を両方省略した場合は全期間を返す（開示請求に応えるため。`get_client_detail` の既定30日とは揃えない）。`from` はその時点を含む。`to` は日付ならその日の終わりまで、日時ならその時刻（秒）までを含む。
 * `profile`・`consent`・`program`・`active_messages` は2ページ目以降も毎回返す。登録日の項目名は `registered_at`（`users.created_at`）。
 * 事業者メモ（`provider_note`）は返さない（基本設計6.5）。
@@ -322,7 +343,7 @@ CREATE TABLE invites (
 * **戻り値**:
   * `profile`: 表示名、担当事業者、状態、登録日、同意日時（退会情報は4.7と同じ項目）
   * `provider_note`
-  * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`valid_from`、`valid_until`、登録者）。取り消しに使う。
+  * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`stamp`、`valid_from`、`valid_until`、登録者）。取り消しに使う。
   * `program`: 最新版、および直近5版の履歴（版ごとに `changed_by`、`change_reason`、`created_at`、変更された項目の「旧値 → 新値」）。変更点はサーバーが前の版との差分で算出する。
   * `logs`: 期間内の記録（新しい順・全項目）、`next_cursor`
   * `trends`: 日ごとの集計。★項目（4.3）は日合計、`weight_kg`・`body_fat_pct`・`moisture_self` はその日の最新値、`condition_level` はその日の最も重い値。記録のない日は含めず、記録のない項目は `0` とせず省く。範囲は常に今日までの `trend_days` 日間で、`from` / `to` / `category` の影響を受けない。最新値を使う項目は、スキーマに `x-daily-latest: true` で示す。
@@ -347,7 +368,7 @@ CREATE TABLE invites (
 ## **4.10 set_timed_message（事業者・決定12）**
 
 * **引数**: `action`（`create` / `revoke`、必須）、`idempotency_key`。
-  * `create`: `client_id`、`kind`（`direct_note` / `ai_guidance`）、`body`（500字まで）、`valid_from`（任意・省略時は現在）、`valid_until`（必須・最長90日先）。
+  * `create`: `client_id`、`kind`（`direct_note` / `ai_guidance`）、`body`（500字まで）、`stamp`（任意・`direct_note` だけ。14章）、`valid_from`（任意・省略時は現在）、`valid_until`（必須・最長90日先）。
   * 期間の指定: `valid_until` が日付ならその日の終わりまで、日時ならその時刻まで。過去の `valid_from` は登録した時点に直す。上限は、登録した日から90日後の日の終わり。
   * `revoke`: `message_id`。
 * 確認なし（期限付きで取り消し可能なため）。上限・重なりは3章。
@@ -381,6 +402,12 @@ CREATE TABLE invites (
 
 フェーズ1ではツールを作らず、運営者CLIで行う。担当顧客が残っている場合は無効化を拒否する（2.2）。フェーズ2でオーナー用ツールとして追加する。
 
+## **4.15 list_stamps（事業者・決定30）**
+
+* **引数**: `include_manage_link`（任意・既定false）。読み取り専用。
+* **戻り値**: `common_stamps`（`id`・`label`・`emoji`・`use`＝使いどころ）、`shop_stamps`（`id`・`label`・`created_by`＝登録者の名前）、`shop_stamps_limit`、`manage_link`（`url`・`expires_at`。引数で頼んだときだけ）。
+* お店の画像は、担当に関係なく店の事業者全員に見せる。
+
 # **5. レート制限値（決定14）**
 
 * **方式**: Workersのレート制限バインディング（`[[ratelimits]]`、`simple` 型、`period = 60`）を使う。トークン検証後に `user_id + ツール名`（全体上限は `user_id`）をキーに数える。Cloudflare WAFのレート制限ルールは使わない（ユーザーIDを参照できないため）。カウンタは拠点ごとの概算である。
@@ -388,14 +415,15 @@ CREATE TABLE invites (
 
 | 対象 | 上限 |
 | :---- | :---- |
-| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`） | 各60回 |
+| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`, `list_stamps`） | 各60回 |
 | `record_daily_activity`, `set_timed_message` | 各30回 |
 | `update_client_program` | 20回 |
 | `create_invite` | 10回 |
 | `request_withdrawal`, `end_client_contract`, `reassign_client` | 各5回 |
 | 全ツール合計（ユーザー単位） | 120回 |
-| ログイン前（`/authorize`, `/callback/*`, `/invite/*`, `/consent`, `/oauth/register`。合わせて数える）（IPアドレス単位） | 30回 |
+| ログイン前（`/authorize`, `/callback/*`, `/invite/*`, `/consent`, `/stamps/manage/*`, `/oauth/register`。合わせて数える）（IPアドレス単位） | 30回 |
 | `/oauth/token`（IPアドレス単位） | 600回 |
+| `/stamps/image/*`（IPアドレス単位） | 300回 |
 
 * **IPアドレスの扱い**: `/oauth/token` はAIアプリのサーバーから届き、多くの利用者が同じIPになるため、上限を分けて多めにする。`/oauth/register` も同じ可能性があるので、公開後に `429` が出るようなら分ける。IPv6は先頭64ビットでまとめて数える。
 * **超過時の応答**: ツール単位の超過はツール結果 `isError: true`、`error_code: "RATE_LIMITED"`、`retry_after_sec` を返し、AIが利用者に待つよう伝えられるようにする。全ツール合計とログイン前の超過はHTTP `429`（`Retry-After` ヘッダー付き）。
@@ -478,11 +506,11 @@ CREATE TABLE invites (
 
 担当事業者からの伝言（`direct_note`）は担当者の言葉なので、AIに要約・言い換えさせず、原文のまま顧客に見せる。試験環境（ChatGPT）では、文章で「そのまま表示して」と頼むだけでは言い換え・混在・欠落が起きたため、画面のカードで表示する。
 
-* **カード**: MCP Apps（拡張 `io.modelcontextprotocol/ui`、仕様 2026-01-26）の画面 `ui://banso/direct-notes-v1.html`（MIME `text/html;profile=mcp-app`）を顧客用エンドポイントにだけ登録し、`get_daily_briefing` の `_meta.ui.resourceUri` に結び付ける。カードは伝言ごとに「📩 担当 {担当者名}さんからの伝言」の見出し、本文（改行を保つ）、期限（「（12月27日まで）」）を表示する。背景は薄い黄色、左に縦線。伝言がなければ何も表示しない。
-* **画面の作り**: 外部のライブラリ・画像・通信を使わない（CSPのドメインはすべて空）。本文は文字として入れ、HTMLとして解釈しない。AIアプリ（親の枠）以外からのメッセージは無視する。画面の中身を変えるときは URI の版（`-v1`）を上げる。
+* **カード**: MCP Apps（拡張 `io.modelcontextprotocol/ui`、仕様 2026-01-26）の画面 `ui://banso/direct-notes-v2.html`（MIME `text/html;profile=mcp-app`）を顧客用エンドポイントにだけ登録し、`get_daily_briefing` の `_meta.ui.resourceUri` に結び付ける。カードは伝言ごとに「📩 担当 {担当者名}さんからの伝言」の見出し、本文（改行を保つ）、添えられたスタンプ（14章）、期限（「（12月27日まで）」）を表示する。背景は薄い黄色、左に縦線。伝言がなければ何も表示しない。
+* **画面の作り**: 外部のライブラリ・通信を使わない。読み込めるのは、自分のサーバー（`PUBLIC_ORIGIN`）が配信するお店のスタンプ画像だけ（CSPの `resourceDomains`。ほかのドメインは空）。本文は文字として入れ、HTMLとして解釈しない。AIアプリ（親の枠）以外からのメッセージは無視する。画面の中身を変えるときは URI の版（`-v2`）を上げる。
 * **見せ方の判定**: リクエストの `io.modelcontextprotocol/clientCapabilities` の `extensions["io.modelcontextprotocol/ui"].mimeTypes` に上記のMIMEがあれば `shown_in_card`、なければ（不明を含む）`quote_in_reply`。
 * **`shown_in_card` のときのAIへの文章**: 伝言はカードに表示済みで、`direct_notes` は会話の前提として知っておくための参考情報だと伝える。本文の書き出し・引用・要約・言い換え・一覧化はさせず、関係するときだけ内容を踏まえて一言で触れさせる。AIが伝言の中身を踏まえて会話できるよう、本文はAIにも渡す（カードと重複して書き出す可能性は残るが、原文はカードで守られる）。
-* **`quote_in_reply` のときのAIへの文章**: 見出しと引用（各行を `>` で始め、最後に期限）を文章に入れ、返答の最初に一字も変えずに表示させる。
+* **`quote_in_reply` のときのAIへの文章**: 見出しと引用（各行を `>` で始め、スタンプがあれば本文のあとに言葉で添え、最後に期限）を文章に入れ、返答の最初に一字も変えずに表示させる。
 * 顧客用SKILL（共通層）にも同じ伝え方を書く。
 
 # **13. 業種層SKILL（決定28）**
@@ -504,6 +532,30 @@ CREATE TABLE invites (
 | beauty_esthetic | 施術後の過ごし方は、店から受けた説明を優先する。内容が分からなければ店への確認を勧める。 |
 
 * 本文は運営者レビュー前の下書き（見出しに明記）。公開前に、共通層と合わせて専門家が確認する。
+
+# **14. 伝言のスタンプ（決定29・30）**
+
+事業者の気持ちが伝わるよう、伝言（`direct_note`）1件にスタンプを1つ添えられる。本文は引き続き必須で、スタンプだけの伝言は作らない。指導方針（`ai_guidance`）には付けられない。
+
+| 項目 | 規則 |
+| :---- | :---- |
+| **共通のスタンプ** | がんばろう💪・すごい！🌟・ありがとう💗・おつかれさま🍵・おめでとう🎉・大丈夫だよ🍀・お大事に🩹・待ってるね👋 の8種類。絵はオリジナルで、カードの画面の中に持つ（`src/stamps.ts` と `src/ui/direct-notes.html`）。登録済みの伝言が参照するので、`id` は消さず、意味も変えない。 |
+| **お店の画像** | 店の事業者（オーナー・スタッフ）が登録し、店の全員が使える。1つの店に20件まで。言葉（12文字まで）を必ず付ける。 |
+| **付け方** | `set_timed_message` の `stamp` に `id` を渡す。AIは提案してもよいが、利用者が頼んだか同意したときだけ付ける。存在しないもの・他店のもの・消したものは `NOT_FOUND`。 |
+| **見せ方** | カードでは絵、カードを出せないAIアプリでは「💪 がんばろう」「［ナイスファイト］」のように言葉で見せる。画像を読み込めないときと、消された画像も言葉で見せる。 |
+
+**お店の画像の登録画面**
+
+* 画像はチャットからツールに渡せないため、Webの画面で登録する。`list_stamps` に `include_manage_link` を付けて呼ぶと、画面のリンク（`/stamps/manage/<トークン>`）が返る。
+* リンクは10分間有効で、期限内は何度でも使える。トークンは有効期限・事業者のID・HMAC署名からなり、鍵は `CONFIRM_TOKEN_SECRET` を使う（署名の対象の先頭を変えて区別する）。開いた人はその事業者として登録と削除ができるため、ほかの人に送らないよう案内する。
+* 開くときと送信のたびに、事業者と店が有効かをD1で確かめる。送信は自分のサイトからだけ受け付ける（`Origin` の検査）。
+* 画像は端末の中で長辺320px以下のPNGに縮小してから送る。サーバーは、512KB以下・320px以下のPNGで、描画に要らない付帯情報（撮影場所など）を含まないものだけを受け付ける。
+* 削除できるのは、オーナーは店のすべて、スタッフは自分が登録したものだけ。
+
+**お店の画像の配信**
+
+* `/stamps/image/<id>` で、ログインなしで配信する。AIアプリの中のカードは、顧客のトークンを付けて画像を読めないため。`id` は推測できない。URLを知っていれば誰でも見られるので、顧客の顔や名前が分かる画像を使わないよう、登録画面に書く。
+* 1時間キャッシュさせる。このため、消した画像は最大1時間ほど見えることがある。
 
 # **付録. 決定ログ**
 
@@ -537,3 +589,5 @@ CREATE TABLE invites (
 | 26 | 2026-12-24 | 伝言を原文のまま表示する | 試験環境での確認を受けて追加。12章のとおり、MCP Appsのカードで伝言を原文のまま表示し、カードを表示できるAIアプリには本文を参考情報として渡して書き出させない。表示できないAIアプリには見出しと引用で渡す。 |
 | 27 | 2026-12-24 | 体調レベルは記録ごとに判定する | 試験環境で、ケガの記録の直後の食事の記録が `urgent` になったため追加。ツールの説明と業種層SKILLに「その記録の内容だけで判定し、ほかの出来事や以前の記録を引き継がない。迷ったら重いほうは、その内容の中で迷ったとき」と書く。同じ内容の二重記録はサーバーでもSKILLでも防がない（正しい繰り返しの記録を落とさないため）。 |
 | 28 | 2026-12-24 | 業種層SKILLの構成と内容 | 13章のとおり確定。fitness の筋肉痛4日・カロリーの概算・種目を増やす提案をしない、english の添削3つまで、beauty_esthetic の施術後は店の説明を優先。本文は公開前に専門家が確認する。 |
+| 29 | 2026-12-26 | 伝言のスタンプ | 伝言1件に1つ、任意で添えられる。オリジナルの共通スタンプ8種類に加え、お店の画像も使えるようにする（絵文字だけの案、共通だけの案と比べて選択）。 |
+| 30 | 2026-12-26 | お店の画像の登録 | オーナーとスタッフが、AIから受け取る10分間のリンクで専用画面を開いて登録する。詳細は14章。 |

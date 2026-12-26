@@ -4,7 +4,7 @@
 
 ## 設計書（実装の正）
 
-- `docs/detailed-design.md`: テーブル定義・全12ツールの入出力・エラー形式・伝言の重なり・レート制限。**ツールを実装・変更する前に該当節を読む。**
+- `docs/detailed-design.md`: テーブル定義・全13ツールの入出力・エラー形式・伝言の重なり・レート制限。**ツールを実装・変更する前に該当節を読む。**
 - `docs/basic-design.md`: 方式・権限・データ分離・同意と削除・ログ。認証、2段階確認、冪等性、Cronに触れる前に読む。
 - 両者が食い違うときは詳細設計書が優先。設計書に書かれていない判断が必要になったら、実装で決めずに Moto に確認し、決まったら設計書（`docs/`）も更新する。
 
@@ -32,7 +32,8 @@
 - 同意文は `src/auth/consent.ts`。文面を変えたら必ず `CONSENT_VERSION` を変える（旧版の顧客に再同意を求めるため）。
 - `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
-- `src/ui/`: MCP Apps の画面（伝言のカード、詳細設計12章）。外部のライブラリ・通信を使わず、本文は `textContent` で入れる。中身を変えたら URI の版を上げる。
+- `src/ui/`: MCP Apps の画面（伝言のカード、詳細設計12章）。外部のライブラリ・通信を使わず（読み込めるのは自分のサーバーが配信するお店のスタンプ画像だけ）、本文は `textContent` で入れる。中身を変えたら URI の版を上げる。
+- `src/stamps.ts`: 伝言のスタンプ（詳細設計14章）。共通スタンプの絵は `src/ui/direct-notes.html` の `<template>` にあり、足すときは両方に足す。`src/stamp-routes.ts` はお店の画像の登録画面（`list_stamps` が返す10分間のリンクで開く）と配信。
 - `src/data/`: D1のクエリ。事業者側は必ず `provider-data.ts` の `clientScope`（オーナー＝店の全顧客、スタッフ＝担当だけ）を通す。顧客1人を扱うツールは、先に `findClient` で権限を確かめ、以降は返ってきた `ref` だけを使う。
 - `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
 - `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
@@ -56,6 +57,6 @@
 
 ## まだ無いもの（次に作る順）
 
-全12ツール（顧客側5・事業者側7）は実装済み。
+全13ツール（顧客側5・事業者側8）は実装済み。
 
 フェーズ1の実装は一通り済み。公開前に、同意文の専門家確認、本番の設定（`README.md`「デプロイ前の設定」）、実機での LINE / Google ログイン確認が要る。

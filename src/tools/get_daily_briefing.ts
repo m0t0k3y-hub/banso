@@ -14,6 +14,7 @@ import { DIRECT_NOTES_UI_URI, hostRendersApps } from "../ui/direct-notes";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
 import { commonSkills, domainSkills } from "../skills";
+import { stampOf, stampSchema, stampText } from "../stamps";
 
 /** docs/detailed-design.md 4.2 */
 export const TOOL_NAME = "get_daily_briefing";
@@ -23,6 +24,7 @@ const RECENT_DAYS = 7;
 const RECENT_LOG_LIMIT = 20;
 
 const messageItem = z.object({ id: z.string(), text: z.string(), valid_until: z.string() });
+const noteItem = messageItem.extend({ stamp: stampSchema.nullable() });
 
 const outputSchema = z.object({
   client: z.object({
@@ -50,7 +52,7 @@ const outputSchema = z.object({
     .nullable(),
   /** 伝言の見せ方。shown_in_card=画面のカードに表示済み（AIは本文を書き出さない）、quote_in_reply=AIが返答で引用する */
   direct_notes_display: z.enum(["shown_in_card", "quote_in_reply"]),
-  direct_notes: z.array(messageItem),
+  direct_notes: z.array(noteItem),
   recent_logs: z.array(
     z.object({
       recorded_at: z.string(),
@@ -151,7 +153,7 @@ export async function getDailyBriefing(
     instructions,
     program,
     direct_notes_display: options.notesShownInUi ? "shown_in_card" : "quote_in_reply",
-    direct_notes: notes.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until })),
+    direct_notes: notes.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until, stamp: stampOf(m) })),
     recent_logs: recent.map((l) => ({
       recorded_at: l.recorded_at,
       category: l.category,
@@ -169,7 +171,7 @@ export async function getDailyBriefing(
     lines.push(
       `担当の${ctx.providerName}さんからの伝言が${notes.length}件あり、画面のカードに原文のまま表示済みです。` +
         "direct_notes は、利用者がすでに読んだ伝言を、会話の前提として知っておくための参考情報です。" +
-        "本文を書き出したり、引用・要約・言い換え・一覧にしたりしないでください。" +
+        "本文やスタンプを書き出したり、引用・要約・言い換え・一覧にしたりしないでください。" +
         "会話の中で関係するときだけ、「伝言にあったとおり、今日は軽めにしておきましょう」のように内容を踏まえて一言で触れてください。",
     );
   } else {
@@ -178,10 +180,12 @@ export async function getDailyBriefing(
         "返答の最初に、次の見出しと引用を一字も変えずにそのまま表示してください。要約・言い換え・省略・感想の追加はしないでください。",
       "",
       `**📩 担当 ${ctx.providerName}さんからの伝言**`,
-      ...notes.flatMap((m) => [
+      ...briefing.direct_notes.flatMap((m) => [
         "",
-        ...m.body.split(/\r?\n/).map((line) => `> ${line}`.trimEnd()),
+        ...m.text.split(/\r?\n/).map((line) => `> ${line}`.trimEnd()),
         `>`,
+        // 絵を出せないAIアプリでは、スタンプを絵文字と言葉で見せる
+        ...(m.stamp ? [`> ${stampText(m.stamp)}`, `>`] : []),
         `> （${untilLabel(m.valid_until, ctx.timezone)}まで）`,
       ]),
     );
