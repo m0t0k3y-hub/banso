@@ -234,12 +234,12 @@ CREATE TABLE idempotency_keys (
 
 ### **4.3.6 確認が必要な操作（2段階呼び出し）**
 
-退会・契約終了・目標値の上書きなど取り消しにくい操作は、MRTR（`input_required`）に頼らず、同じツールを2回呼ぶ方式で確認する。ChatGPT（旧版プロトコル）・Claude（新版）どちらでも同じ動きになり、サーバーは状態を持たない。
+退会・契約終了・目標値の上書きなど取り消しにくい操作と、顧客に届く伝言の登録は、MRTR（`input_required`）に頼らず、同じツールを2回呼ぶ方式で確認する。ChatGPT（旧版プロトコル）・Claude（新版）どちらでも同じ動きになり、サーバーは状態を持たない。
 
 1. **1回目（`confirm_token` なし）**: 実行せず、「何が起きるか」のプレビュー（例: 「佐藤さんのアカウントを無効化し、30日後に記録をすべて削除します」）と `confirm_token` を返す。ツール結果に「ユーザーに内容を確認し、同意を得てから `confirm_token` を付けて再度呼ぶこと」と明記する。  
 2. **2回目（`confirm_token` あり）**: トークンを検証して実行する。
 
-* **対象ツール**: `request_withdrawal`, `end_client_contract`, `update_client_program`（既存の目標値を上書きする場合）, `reassign_client`  
+* **対象ツール**: `request_withdrawal`, `end_client_contract`, `update_client_program`（既存の目標値を上書きする場合）, `reassign_client`, `set_timed_message`（登録する場合。詳細設計4.10）  
 * **`confirm_token` の中身**: `user_id`, ツール名, 正規化した引数のハッシュ, 有効期限（発行から10分）をHMAC署名したもの。D1には保存しない。  
 * **検証**: 署名、有効期限、呼び出しユーザー・ツール名・引数ハッシュの一致を確認する。引数が1回目と変わっていれば拒否し、改めて1回目からやり直させる。  
 * **再利用の防止**: 2回目の実行は `idempotency_key` として `confirm_token` のハッシュを使い（4.3.4）、同じトークンでの再送は保存済み結果を返す。  

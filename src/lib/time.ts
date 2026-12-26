@@ -60,6 +60,12 @@ export function localDate(ms: number, timeZone: string): string {
   return `${w.year}-${pad(w.month)}-${pad(w.day)}`;
 }
 
+/** その時点の、タイムゾーンでの日時（YYYY-MM-DD HH:mm）。利用者に見せる文に使う */
+export function localDateTime(ms: number, timeZone: string): string {
+  const w = wallTimeIn(ms, timeZone);
+  return `${localDate(ms, timeZone)} ${pad(w.hour)}:${pad(w.minute)}`;
+}
+
 /** YYYY-MM-DD に日数を足す */
 export function addDays(date: string, days: number): string {
   const [y, m, d] = date.split("-").map(Number) as [number, number, number];

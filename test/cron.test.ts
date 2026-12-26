@@ -40,13 +40,9 @@ async function fullClient(): Promise<string> {
   await callTool("/mcp/client", id, "record_daily_activity", {
     entries: [{ category: "meal", summary: "朝食", condition_level: "normal" }],
   });
-  await callTool("/mcp/provider", s.ownerId, "set_timed_message", {
-    action: "create",
-    client_id: id,
-    kind: "direct_note",
-    body: "伝言",
-    valid_until: msToIso(NOW + DAY),
-  });
+  const note = { action: "create", client_id: id, kind: "direct_note", body: "伝言", valid_until: msToIso(NOW + DAY) };
+  const asked = await callTool<{ confirm_token: string }>("/mcp/provider", s.ownerId, "set_timed_message", note);
+  await callTool("/mcp/provider", s.ownerId, "set_timed_message", { ...note, confirm_token: asked.structuredContent.confirm_token });
   return id;
 }
 
