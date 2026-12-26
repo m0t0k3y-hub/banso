@@ -6,8 +6,10 @@ import { authorizationServer, ORIGIN, RESOURCES } from "./auth/server";
 import { messagePage } from "./auth/pages";
 import { runScheduledJobs } from "./cron";
 import { countResponse } from "./lib/monitor";
-import { RETRY_AFTER_SEC, withinIpLimit, withinUserLimit } from "./lib/rate-limit";
+import { RETRY_AFTER_SEC, withinImageLimit, withinIpLimit, withinUserLimit } from "./lib/rate-limit";
 import { clientMcpHandler, providerMcpHandler } from "./mcp/handlers";
+import { stampRoutes } from "./stamp-routes";
+import { STAMP_IMAGE_PATH } from "./stamps";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -42,7 +44,7 @@ for (const { role, handler } of mcpRoutes) {
 }
 
 // ログイン前のリクエストは IP アドレス単位で制限する（docs/detailed-design.md 5章）
-for (const route of ["/oauth/*", "/authorize", "/callback/*", "/invite/*", "/consent"]) {
+for (const route of ["/oauth/*", "/authorize", "/callback/*", "/invite/*", "/consent", "/stamps/manage/*"]) {
   app.use(route, async (c, next) => {
     if (await withinIpLimit(c.env, c.req.raw)) return next();
     if (route === "/oauth/*") return tooManyRequests();
@@ -53,11 +55,14 @@ for (const route of ["/oauth/*", "/authorize", "/callback/*", "/invite/*", "/con
   });
 }
 
+app.use(`${STAMP_IMAGE_PATH}/*`, async (c, next) => ((await withinImageLimit(c.env, c.req.raw)) ? next() : tooManyRequests()));
+
 // 認可サーバーのメタデータ・トークン・クライアント登録はライブラリが応答する
 for (const route of ["/.well-known/oauth-authorization-server", "/oauth/*"]) {
   app.all(route, (c) => authorizationServer.fetch(c.req.raw, c.env, c.executionCtx as ExecutionContext));
 }
 
+app.route("/", stampRoutes);
 app.route("/", authRoutes);
 
 function tooManyRequests(): Response {

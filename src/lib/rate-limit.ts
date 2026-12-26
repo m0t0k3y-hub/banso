@@ -14,6 +14,7 @@ const TOOL_LIMITERS = {
   get_my_records: "RATE_READ",
   list_clients_status: "RATE_READ",
   get_client_detail: "RATE_READ",
+  list_stamps: "RATE_READ",
   record_daily_activity: "RATE_RECORD",
   set_timed_message: "RATE_RECORD",
   update_client_program: "RATE_PROGRAM",
@@ -49,6 +50,11 @@ export async function withinUserLimit(env: Env, userId: string): Promise<boolean
 export async function withinIpLimit(env: Env, request: Request): Promise<boolean> {
   const limiter = new URL(request.url).pathname === "/oauth/token" ? env.RATE_TOKEN : env.RATE_LOGIN;
   return (await limiter.limit({ key: ipKey(request.headers.get("CF-Connecting-IP") ?? "unknown") })).success;
+}
+
+/** お店のスタンプ画像の配信（IPアドレス単位）。店の Wi-Fi から多くの顧客が開くことがあるので、画面とは分けて多めにする */
+export async function withinImageLimit(env: Env, request: Request): Promise<boolean> {
+  return (await env.RATE_IMAGE.limit({ key: ipKey(request.headers.get("CF-Connecting-IP") ?? "unknown") })).success;
 }
 
 /** IPv6 は1契約に /64 が丸ごと割り当てられるので、先頭64ビットでまとめる */

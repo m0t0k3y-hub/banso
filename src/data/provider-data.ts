@@ -2,8 +2,10 @@ import type { ProviderProps } from "../auth/props";
 import { type ConditionLevel, isDomainType } from "../domains";
 import { msToIso } from "../lib/time";
 import type { DomainType } from "../skills";
+import type { StampColumns } from "../stamps";
 import type { ClientRef } from "./client-data";
 import { DELETION_GRACE_MS } from "./deactivate-client";
+import { STAMP_COLUMNS, STAMP_JOIN } from "./stamps";
 
 /**
  * 事業者用エンドポイントのクエリ（docs/basic-design.md 6.1）。
@@ -276,7 +278,7 @@ export async function programVersions(db: D1Database, ref: ClientRef, limit: num
   }));
 }
 
-export interface MessageRow {
+export interface MessageRow extends StampColumns {
   id: string;
   kind: "direct_note" | "ai_guidance";
   body: string;
@@ -289,8 +291,8 @@ export interface MessageRow {
 export async function activeMessagesWithAuthor(db: D1Database, ref: ClientRef, now: string): Promise<MessageRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.kind, m.body, m.valid_from, m.valid_until, u.display_name AS created_by
-         FROM timed_messages m JOIN users u ON u.id = m.created_by
+      `SELECT m.id, m.kind, m.body, ${STAMP_COLUMNS}, m.valid_from, m.valid_until, u.display_name AS created_by
+         FROM timed_messages m JOIN users u ON u.id = m.created_by ${STAMP_JOIN}
         WHERE m.workspace_id = ? AND m.client_id = ? AND m.revoked_at IS NULL AND m.valid_from <= ? AND m.valid_until > ?
         ORDER BY m.created_at DESC, m.id DESC`,
     )

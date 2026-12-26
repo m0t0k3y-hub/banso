@@ -30,7 +30,7 @@ describe("伝言の表示画面（MCP Apps、docs/detailed-design.md 12章）", 
     expect(result!.tools.filter((t) => t._meta?.ui).map((t) => t.name)).toEqual(["get_daily_briefing"]);
   });
 
-  it("画面を読み出せ、外部への通信と外部ファイルを許さない", async () => {
+  it("画面を読み出せ、外部への通信は許さず、読み込めるのは自分のサーバーの画像だけ", async () => {
     const { result } = await rpc<{ contents: { uri: string; mimeType: string; text: string; _meta: unknown }[] }>(
       "/mcp/client",
       s.clientId,
@@ -39,7 +39,7 @@ describe("伝言の表示画面（MCP Apps、docs/detailed-design.md 12章）", 
     );
     const [content] = result!.contents;
     expect(content).toMatchObject({ uri: DIRECT_NOTES_UI_URI, mimeType: MCP_APP_MIME_TYPE, text: html });
-    expect(content!._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: [], frameDomains: [] }, prefersBorder: false } });
+    expect(content!._meta).toEqual({ ui: { csp: { connectDomains: [], resourceDomains: ["http://localhost"], frameDomains: [] }, prefersBorder: false } });
   });
 
   it("画面は本文を HTML として解釈せず、外部を参照しない", () => {
@@ -73,7 +73,7 @@ describe("伝言の表示画面（MCP Apps、docs/detailed-design.md 12章）", 
       const { text, display } = await briefingText(UI_CAPS);
       expect(display).toBe("shown_in_card");
       expect(text).toContain("画面のカードに原文のまま表示済み");
-      expect(text).toContain("本文を書き出したり");
+      expect(text).toContain("本文やスタンプを書き出したり");
       expect(text).not.toContain("水曜は休みです");
     });
 

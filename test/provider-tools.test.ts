@@ -141,6 +141,7 @@ describe("権限", () => {
       ["get_client_detail", true],
       ["update_client_program", false],
       ["set_timed_message", false],
+      ["list_stamps", true],
       ["create_invite", false],
       ["end_client_contract", false],
       ["reassign_client", false],

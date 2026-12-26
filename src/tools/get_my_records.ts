@@ -1,11 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ClientProps } from "../auth/props";
-import { activeMessages, latestProgram, loadClientContext, logsPage } from "../data/client-data";
+import { type ActiveMessage, activeMessages, latestProgram, loadClientContext, logsPage } from "../data/client-data";
 import { msToIso } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
+import { stampOf, stampSchema } from "../stamps";
 import { logCursor, parseLogQuery } from "./log-query";
 
 /** docs/detailed-design.md 4.5 */
@@ -49,6 +50,7 @@ const outputSchema = z.object({
       id: z.string(),
       kind: z.enum(["direct_note", "ai_guidance"]),
       body: z.string(),
+      stamp: stampSchema.nullable(),
       valid_from: z.string(),
       valid_until: z.string(),
     }),
@@ -132,6 +134,6 @@ export async function getMyRecords(db: D1Database, props: ClientProps, args: Inp
   return toolOk(result, summary);
 }
 
-function pickMessage(m: { id: string; body: string; valid_from: string; valid_until: string }) {
-  return { id: m.id, body: m.body, valid_from: m.valid_from, valid_until: m.valid_until };
+function pickMessage(m: ActiveMessage) {
+  return { id: m.id, body: m.body, stamp: stampOf(m), valid_from: m.valid_from, valid_until: m.valid_until };
 }

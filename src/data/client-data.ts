@@ -1,6 +1,8 @@
 import type { ClientProps } from "../auth/props";
 import { isDomainType } from "../domains";
 import type { DomainType } from "../skills";
+import type { StampColumns } from "../stamps";
+import { STAMP_COLUMNS, STAMP_JOIN } from "./stamps";
 
 /**
  * 顧客用エンドポイントのクエリ。すべてに `workspace_id = props.workspace_id AND client_id = props.user_id`
@@ -81,7 +83,7 @@ export async function loadClientContext(
  */
 export type ClientRef = Pick<ClientProps, "workspace_id" | "user_id">;
 
-export interface ActiveMessage {
+export interface ActiveMessage extends StampColumns {
   id: string;
   body: string;
   valid_from: string;
@@ -99,11 +101,11 @@ export async function activeMessages(
 ): Promise<ActiveMessage[]> {
   const { results } = await db
     .prepare(
-      `SELECT id, body, valid_from, valid_until, created_at
-         FROM timed_messages
-        WHERE workspace_id = ? AND client_id = ? AND kind = ?
-          AND revoked_at IS NULL AND valid_from <= ? AND valid_until > ?
-        ORDER BY created_at DESC, id DESC
+      `SELECT m.id, m.body, ${STAMP_COLUMNS}, m.valid_from, m.valid_until, m.created_at
+         FROM timed_messages m ${STAMP_JOIN}
+        WHERE m.workspace_id = ? AND m.client_id = ? AND m.kind = ?
+          AND m.revoked_at IS NULL AND m.valid_from <= ? AND m.valid_until > ?
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT ?`,
     )
     .bind(ref.workspace_id, ref.user_id, kind, now, now, limit)
