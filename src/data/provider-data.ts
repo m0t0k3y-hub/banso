@@ -135,20 +135,16 @@ export interface MessagePeriod {
   valid_until: string;
 }
 
-/** これから終わる伝言の期間（開始前を含み、取り消し済みを除く）と、取り消された件数 */
-export async function messagePeriods(db: D1Database, ref: ClientRef, now: string) {
-  const [live, revoked] = await db.batch<MessagePeriod & { n: number }>([
-    db
-      .prepare(
-        `SELECT kind, valid_from, valid_until FROM timed_messages
-          WHERE workspace_id = ? AND client_id = ? AND revoked_at IS NULL AND valid_until > ?`,
-      )
-      .bind(ref.workspace_id, ref.user_id, now),
-    db
-      .prepare("SELECT COUNT(*) AS n FROM timed_messages WHERE workspace_id = ? AND client_id = ? AND revoked_at IS NOT NULL")
-      .bind(ref.workspace_id, ref.user_id),
-  ]);
-  return { live: live!.results as MessagePeriod[], revokedCount: revoked!.results[0]!.n };
+/** これから終わる伝言の期間（開始前を含み、取り消し済みを除く） */
+export async function livePeriods(db: D1Database, ref: ClientRef, now: string): Promise<MessagePeriod[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT kind, valid_from, valid_until FROM timed_messages
+        WHERE workspace_id = ? AND client_id = ? AND revoked_at IS NULL AND valid_until > ?`,
+    )
+    .bind(ref.workspace_id, ref.user_id, now)
+    .all<MessagePeriod>();
+  return results;
 }
 
 export type Alert = "urgent" | "caution" | "inactive";

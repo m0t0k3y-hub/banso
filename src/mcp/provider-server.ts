@@ -32,7 +32,7 @@ function registerProviderTools(server: McpServer, props: ProviderProps, env: Env
   registerListClientsStatus(server, props, env.DB);
   registerGetClientDetail(server, props, env.DB);
   registerUpdateClientProgram(server, props, env);
-  registerSetTimedMessage(server, props, env.DB);
+  registerSetTimedMessage(server, props, env);
   registerListStamps(server, props, env);
   registerCreateInvite(server, props, env.DB);
   registerEndClientContract(server, props, env);

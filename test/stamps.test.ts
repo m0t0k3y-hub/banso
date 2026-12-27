@@ -73,17 +73,21 @@ async function upload(userId: string, label = "ナイス"): Promise<string> {
   return (await list(userId)).shop_stamps.find((x: Any) => x.label === label).id;
 }
 
-const send = async (over: Any = {}, userId = s.ownerId) =>
-  (
-    await callTool<Any>("/mcp/provider", userId, "set_timed_message", {
-      action: "create",
-      client_id: s.clientId,
-      kind: "direct_note",
-      body: "この調子です",
-      valid_until: new Date(Date.now() + 24 * 60 * MIN).toISOString(),
-      ...over,
-    })
-  ).structuredContent;
+/** 確認が要るときは、同意したものとして2回目まで呼ぶ */
+const send = async (over: Any = {}, userId = s.ownerId) => {
+  const args = {
+    action: "create",
+    client_id: s.clientId,
+    kind: "direct_note",
+    body: "この調子です",
+    valid_until: new Date(Date.now() + 24 * 60 * MIN).toISOString(),
+    ...over,
+  };
+  const call = async (more: Any = {}) =>
+    (await callTool<Any>("/mcp/provider", userId, "set_timed_message", { ...args, ...more })).structuredContent;
+  const r = await call();
+  return r.confirm_token ? call({ confirm_token: r.confirm_token }) : r;
+};
 
 async function briefing() {
   // 直後は「開始前」になりうるので、開始をずらす（test/provider-write.test.ts と同じ）

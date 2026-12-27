@@ -1,16 +1,18 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
-import { findMessage, loadProviderContext, type MessagePeriod, messagePeriods, type ProviderContext } from "../data/provider-data";
+import { findMessage, livePeriods, loadProviderContext, type MessagePeriod, type ProviderContext } from "../data/provider-data";
 import { findShopStamp } from "../data/stamps";
-import { commitWithResult, findStoredResult, idempotencyKey } from "../lib/idempotency";
+import { confirmInvalid } from "../lib/confirm-token";
+import { commitWithResult } from "../lib/idempotency";
 import { uuidv7 } from "../lib/ids";
-import { addDays, isCalendarDate, localDate, msToIso, parseClientDateTime, parseRangeBound, startOfLocalDayMs } from "../lib/time";
+import { addDays, isCalendarDate, localDate, localDateTime, msToIso, parseClientDateTime, parseRangeBound, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
 import { commonStamp, isCommonStamp, shopStamp, STAMP_IDS, STAMPS, type Stamp, stampSchema, stampText } from "../stamps";
 import { providerUnavailable, requireActiveClient, validationFailed } from "./provider-common";
+import { CONFIRM_INSTRUCTION, confirmedKey, findConfirmedResult, isConfirmed, issueConfirmation, type TwoStepCall } from "./two-step";
 
 /** docs/detailed-design.md 4.10・3章 */
 export const TOOL_NAME = "set_timed_message";
@@ -41,13 +43,20 @@ const inputSchema = z.object({
     .optional()
     .describe(`create で必須。いつまで有効か。日付ならその日の終わりまで、日時ならその時刻まで。最長${MAX_DAYS}日先。`),
   message_id: z.uuid().optional().describe("revoke で必須。get_client_detail の active_messages の id。"),
-  idempotency_key: z.uuid().optional().describe("同じ操作の再送を見分けるための UUID（任意）。"),
+  confirm_token: z
+    .string()
+    .optional()
+    .describe("create の1回目の結果の confirm_token。利用者が preview に同意したあとの2回目にだけ付ける。revoke では不要。"),
+  idempotency_key: z.uuid().optional().describe("省略してよい。2回目の再送は confirm_token で見分ける。"),
 });
 
 type Input = z.infer<typeof inputSchema>;
 
 const outputSchema = z.object({
-  status: z.enum(["created", "revoked"]),
+  status: z.enum(["confirmation_required", "created", "revoked"]),
+  preview: z.string().optional(),
+  confirm_token: z.string().optional(),
+  expires_at: z.string().optional(),
   message: z
     .object({
       id: z.string(),
@@ -67,28 +76,32 @@ const outputSchema = z.object({
 
 type Output = z.infer<typeof outputSchema>;
 
-export function registerSetTimedMessage(server: McpServer, props: ProviderProps, db: D1Database): void {
+export function registerSetTimedMessage(server: McpServer, props: ProviderProps, env: Env): void {
   server.registerTool(
     TOOL_NAME,
     {
       title: "期間つきの伝言・指導方針",
       description:
         "顧客への伝言（direct_note）や、顧客側のAIへの指導方針（ai_guidance）を期間つきで登録する。取り消しもできる。" +
+        "登録（create）は2回に分けて呼ぶ。1回目は confirm_token なしで呼び（まだ顧客には届かない）、" +
+        "返ってきた preview の本文を要約や言い換えをせず利用者に見せて同意を得てから、同じ引数に confirm_token を足してもう一度呼ぶ。" +
+        "文面を直すときは、直した内容で1回目からやり直す。利用者の同意なしに2回目を呼んではならない。取り消し（revoke）は1回でよい。" +
         "伝言には、気持ちを伝えるスタンプ（stamp）を1つ添えられる。" +
         "ai_guidance も顧客が読む可能性がある。顧客への評価や内部メモは書かず、update_client_program の provider_note を使うこと。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     (args) =>
       runTool(TOOL_NAME, props, async () => {
         const input = parseToolInput(inputSchema, args);
-        return input.ok ? setTimedMessage(db, props, input.data) : input.result;
+        return input.ok ? setTimedMessage(env, props, input.data) : input.result;
       }),
   );
 }
 
-export async function setTimedMessage(db: D1Database, props: ProviderProps, args: Input, nowMs: number = Date.now()) {
+export async function setTimedMessage(env: Env, props: ProviderProps, args: Input, nowMs: number = Date.now()) {
+  const db = env.DB;
   const ctx = await loadProviderContext(db, props);
   if (!ctx) return providerUnavailable();
   const required = args.action === "create" ? (["client_id", "kind", "body", "valid_until"] as const) : (["message_id"] as const);
@@ -100,27 +113,26 @@ export async function setTimedMessage(db: D1Database, props: ProviderProps, args
     return validationFailed([{ path: "stamp", message: "スタンプを付けられるのは direct_note だけです" }]);
   }
   return args.action === "create"
-    ? create(db, props, ctx, args as Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>, nowMs)
+    ? create(env, props, ctx, args as Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>, nowMs)
     : revoke(db, props, args.message_id!, nowMs);
 }
 
 async function create(
-  db: D1Database,
+  env: Env,
   props: ProviderProps,
   ctx: ProviderContext,
   args: Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>,
   nowMs: number,
 ) {
+  const db = env.DB;
+  const call: TwoStepCall = { env, props, toolName: TOOL_NAME, args, nowMs };
   const target = await requireActiveClient(db, props, args.client_id, nowMs);
   if (!target.ok) return target.result;
-  const { ref } = target.client;
+  const replay = await findConfirmedResult<Output>(call);
+  if (replay) return toolOk(replay, "登録しました。");
+  const { ref, display_name: name } = target.client;
   const now = msToIso(nowMs);
-  const { live, revokedCount } = await messagePeriods(db, ref, now);
-
-  // 自動の冪等キーに取り消しの件数を混ぜる。登録 → 取り消し → 同じ内容で再登録を、再送とみなさないため
-  const key = await idempotencyKey(props.user_id, TOOL_NAME, { ...args, revoked_count: revokedCount }, nowMs);
-  const stored = await findStoredResult<Output>(db, key, props.user_id, nowMs);
-  if (stored) return toolOk(stored, "登録しました。");
+  const live = await livePeriods(db, ref, now);
 
   const from = args.valid_from === undefined ? nowMs : parseEdge(args.valid_from, ctx.timezone, "start");
   const until = parseEdge(args.valid_until, ctx.timezone, "end");
@@ -167,6 +179,22 @@ async function create(
     });
   }
 
+  // 確認文に出した宛先・スタンプの言葉・期限が、確認のあとで変わっていたら確認からやり直す
+  const state = { name, stamp: stamp && stampText(stamp), valid_until: message.valid_until };
+  if (args.confirm_token === undefined) {
+    const preview = [
+      args.kind === "direct_note"
+        ? `${name}さんへの伝言を、次の内容で登録します。`
+        : `${name}さんのAIへの指導方針を、次の内容で登録します（${name}さんが読む可能性があります）。`,
+      `本文:\n${args.body}`,
+      ...(stamp ? [`スタンプ: ${stampText(stamp)}`] : []),
+      `期間: ${from > nowMs ? localDateTime(from, ctx.timezone) : "登録後すぐ"} 〜 ${describeUntil(args.valid_until, until, ctx.timezone)}`,
+    ].join("\n");
+    const result: Output = { status: "confirmation_required", preview, ...(await issueConfirmation(call, state)) };
+    return toolOk(result, `${preview}\n${CONFIRM_INSTRUCTION}本文は要約や言い換えをせず、そのまま見せてください。`);
+  }
+  if (!(await isConfirmed(call, state))) return confirmInvalid();
+
   const count = (kind: MessagePeriod["kind"]) =>
     [...live, message].filter((m) => m.kind === kind && m.valid_from <= now && m.valid_until > now).length;
   const result: Output = {
@@ -180,8 +208,9 @@ async function create(
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(message.id, ref.workspace_id, ref.user_id, message.kind, message.body, args.stamp ?? null, message.valid_from, message.valid_until, props.user_id, now);
+  const key = await confirmedKey(call);
   const saved = await commitWithResult(db, [insert], { key, userId: props.user_id, toolName: TOOL_NAME, result }, nowMs);
-  return toolOk(saved, `${target.client.display_name}さんに登録しました。${stamp ? `スタンプは「${stampText(stamp)}」です。` : ""}`);
+  return toolOk(saved, `${name}さんに登録しました。${stamp ? `スタンプは「${stampText(stamp)}」です。` : ""}`);
 }
 
 /** 共通のスタンプか、自分の店の画像 */
@@ -214,6 +243,10 @@ async function revoke(db: D1Database, props: ProviderProps, messageId: string, n
 
 function parseEdge(value: string, timezone: string, edge: "start" | "end"): number | null {
   return isCalendarDate(value.trim()) ? parseRangeBound(value, timezone, edge) : parseClientDateTime(value, timezone);
+}
+
+function describeUntil(input: string, untilMs: number, timezone: string): string {
+  return isCalendarDate(input.trim()) ? `${input.trim()} の終わりまで` : `${localDateTime(untilMs, timezone)} まで`;
 }
 
 /** 新しい期間のどこかの時点で、同時に有効になっている既存の件数の最大（docs/detailed-design.md 3章） */

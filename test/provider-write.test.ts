@@ -43,7 +43,12 @@ beforeEach(async () => {
 
 const data = async (result: Promise<{ structuredContent?: unknown }>) => (await result).structuredContent as Any;
 const update = (args: Any, as = owner, now = NOW) => data(updateClientProgram(env, as, args as never, now));
-const message = (args: Any, as = owner, now = NOW) => data(setTimedMessage(env.DB, as, args as never, now));
+const messageOnce = (args: Any, as = owner, now = NOW) => data(setTimedMessage(env, as, args as never, now));
+/** 確認が要るときは、同意したものとして2回目まで呼ぶ */
+const message = async (args: Any, as = owner, now = NOW) => {
+  const r = await messageOnce(args, as, now);
+  return r.confirm_token ? messageOnce({ ...args, confirm_token: r.confirm_token }, as, now) : r;
+};
 const invite = (args: Any, as = owner, now = NOW) => data(createInvite(env.DB, as, args as never, now));
 const endContract = (args: Any, as = owner, now = NOW) => data(endClientContract(env, as, args as never, now));
 const reassign = (args: Any, as = owner, now = NOW) => data(reassignClient(env, as, args as never, now));
@@ -194,7 +199,11 @@ describe("set_timed_message（docs/detailed-design.md 4.10・3章）", () => {
 
   it("MCP 経由で登録すると顧客のブリーフィングに届き、取り消すと消える", async () => {
     const until = new Date(Date.now() + 2 * 24 * 60 * MIN).toISOString();
-    const r = await callTool<Any>("/mcp/provider", s.ownerId, "set_timed_message", note({ valid_until: until }));
+    const args = note({ valid_until: until });
+    const asked = await callTool<Any>("/mcp/provider", s.ownerId, "set_timed_message", args);
+    expect(asked.structuredContent.status).toBe("confirmation_required");
+    expect(asked.content[0]!.text).toContain("膝に注意");
+    const r = await callTool<Any>("/mcp/provider", s.ownerId, "set_timed_message", { ...args, confirm_token: asked.structuredContent.confirm_token });
     expect(r.structuredContent).toMatchObject({ status: "created", active_counts: { direct_note: 1, ai_guidance: 0 } });
     // WSL2 では時計が数秒戻ることがあり、直後は「開始前」になりうるので、開始を1分前にずらす
     await env.DB.prepare("UPDATE timed_messages SET valid_from = ? WHERE id = ?")
@@ -247,9 +256,46 @@ describe("set_timed_message（docs/detailed-design.md 4.10・3章）", () => {
     expect(maxOverlap([p("1", "2")], p("2", "3"))).toBe(0);
   });
 
+  const saved = async () => (await first("SELECT COUNT(*) AS n FROM timed_messages WHERE client_id = ?", s.clientId))!.n;
+
+  it("1回目は登録せず、宛先・本文の原文・スタンプ・期間を見せる", async () => {
+    const { display_name: name } = (await first("SELECT display_name FROM users WHERE id = ?", s.clientId))!;
+    const body = "膝に注意。\n無理せずいきましょう";
+    const r = await messageOnce(note({ body, stamp: "cheer" }));
+    expect(r).toMatchObject({ status: "confirmation_required", expires_at: "2026-12-20T03:10:00Z" });
+    expect(r.preview).toBe(
+      `${name}さんへの伝言を、次の内容で登録します。\n本文:\n${body}\nスタンプ: 💪 がんばろう\n期間: 登録後すぐ 〜 2026-12-25 の終わりまで`,
+    );
+    const guidance = await messageOnce(note({ kind: "ai_guidance", valid_from: "2026-12-22", valid_until: "2026-12-23T18:00" }));
+    expect(guidance.preview).toContain("AIへの指導方針");
+    expect(guidance.preview).toContain("期間: 2026-12-22 00:00 〜 2026-12-23 18:00 まで");
+    expect(await saved()).toBe(0);
+  });
+
+  it("確認と違う内容・相手・利用者や、期限切れでは登録しない", async () => {
+    const { confirm_token } = await messageOnce(note());
+    const others = await addClient(s.workspaceId, s.ownerId);
+    for (const [over, now] of [
+      [{ body: "膝は気にしない" }, NOW],
+      [{ client_id: others }, NOW],
+      [{ stamp: "cheer" }, NOW],
+      [{ valid_until: "2026-12-26" }, NOW],
+      [{}, NOW + 11 * MIN],
+    ] as const) {
+      expect(await messageOnce(note({ ...over, confirm_token }), owner, now)).toMatchObject({ error_code: "CONFIRM_INVALID" });
+    }
+    const mine = await messageOnce(note({ client_id: staffClient }), staff);
+    expect(await messageOnce(note({ client_id: staffClient, confirm_token: mine.confirm_token }))).toMatchObject({ error_code: "CONFIRM_INVALID" });
+    await env.DB.prepare("UPDATE users SET display_name = '別の名前' WHERE id = ?").bind(s.clientId).run();
+    expect(await messageOnce(note({ confirm_token }))).toMatchObject({ error_code: "CONFIRM_INVALID" });
+    expect((await first("SELECT COUNT(*) AS n FROM timed_messages WHERE workspace_id = ?", s.workspaceId))!.n).toBe(0);
+  });
+
   it("再送は二重登録しないが、取り消したあとの登録し直しはできる", async () => {
-    const a = await message(note());
-    expect((await message(note(), owner, NOW + MIN)).message.id).toBe(a.message.id);
+    const { confirm_token } = await messageOnce(note());
+    const a = await messageOnce(note({ confirm_token }), owner, NOW + MIN);
+    expect((await messageOnce(note({ confirm_token }), owner, NOW + 2 * MIN)).message.id).toBe(a.message.id);
+    expect(await saved()).toBe(1);
     const revoked = await message({ action: "revoke", message_id: a.message.id }, owner, NOW + MIN);
     expect(await message({ action: "revoke", message_id: a.message.id }, owner, NOW + 3 * MIN)).toEqual(revoked);
     const b = await message(note(), owner, NOW + 4 * MIN);
