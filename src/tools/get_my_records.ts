@@ -56,6 +56,8 @@ const outputSchema = z.object({
       stamp: stampSchema.nullable(),
       valid_from: z.string(),
       valid_until: z.string(),
+      /** 自分が伝言を確認した日時。指導方針では常に null */
+      confirmed_at: z.string().nullable(),
     }),
   ),
   logs: z.array(
@@ -80,7 +82,7 @@ export function registerGetMyRecords(server: McpServer, props: ClientProps, db: 
     {
       title: "自分の記録",
       description:
-        "顧客が自分の記録・プロフィール・同意状況・現在の目標・有効な伝言・お店の指導方針を見たいときに呼ぶ（「記録を全部見せて」など）。" +
+        "顧客が自分の記録・プロフィール・同意状況・現在の目標・有効な伝言（確認済みを含む）・お店の指導方針を見たいときに呼ぶ（「記録を全部見せて」など）。" +
         "記録は新しい順で、next_cursor があれば cursor に渡して続きを読める。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
@@ -140,5 +142,5 @@ export async function getMyRecords(db: D1Database, props: ClientProps, args: Inp
 }
 
 function pickMessage(m: ActiveMessage) {
-  return { id: m.id, body: m.body, stamp: stampOf(m), valid_from: m.valid_from, valid_until: m.valid_until };
+  return { id: m.id, body: m.body, stamp: stampOf(m), valid_from: m.valid_from, valid_until: m.valid_until, confirmed_at: m.confirmed_at };
 }

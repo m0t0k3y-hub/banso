@@ -51,6 +51,7 @@
 | **UC-14** | 事業者 | `list_guidance_policies` | **お店の指導方針の確認**顧客側AIへの指導方針の型の一覧、本文、変更履歴を見る（詳細設計15章）。 |
 | **UC-15** | 事業者（オーナー） | `manage_guidance_policy` | **お店の指導方針の管理**型を作る・直す・消す。標準の型を決める。 |
 | **UC-16** | 事業者 | `assign_guidance_policy` | **顧客ごとの指導方針の選択**顧客に使う型を選ぶ。選ばない顧客には標準を使う。 |
+| **UC-17** | 顧客 | `confirm_direct_notes` | **伝言の確認**顧客が確認した伝言を記録し、次から表示しない。事業者は確認状況を `list_clients_status` と `get_client_detail` で見る（詳細設計16章）。 |
 
 # **3\. ユースケース図（Mermaid定義）**
 
@@ -67,6 +68,7 @@ flowchart LR
             UC3("UC-03: 予約変更・トラブル時に連絡先を聞く")
             UC9("UC-09: 自分の記録を確認する")
             UC10("UC-10: 退会を申請する")
+            UC17("UC-17: 伝言を確認済みにする")
         end
 
         subgraph ProviderMCP ["事業者用 MCP (/mcp/provider)"]
@@ -89,6 +91,7 @@ flowchart LR
     Client --> UC3
     Client --> UC9
     Client --> UC10
+    Client --> UC17
     UC2 -. "会話開始時に自動実行" .-> UC1
     UC3 -. "連絡先URLと送信下書き提示" .-> LINE
 

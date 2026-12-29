@@ -54,6 +54,8 @@ const outputSchema = z.object({
   /** 伝言の見せ方。shown_in_card=画面のカードに表示済み（AIは本文を書き出さない）、quote_in_reply=AIが返答で引用する */
   direct_notes_display: z.enum(["shown_in_card", "quote_in_reply"]),
   direct_notes: z.array(noteItem),
+  /** 確認済みで有効な伝言。利用者には見せず、AIが内容を守るための参考情報（docs/detailed-design.md 16章） */
+  confirmed_notes: z.array(messageItem),
   recent_logs: z.array(
     z.object({
       recorded_at: z.string(),
@@ -82,7 +84,8 @@ export function registerGetDailyBriefing(server: McpServer, props: ClientProps, 
       description:
         "会話の最初に必ず呼ぶ。担当事業者からの伝言、AIへの指導方針、お店の指導方針、現在の目標、直近7日の記録、今日の合計を返す。" +
         "instructions は優先度の小さいものほど優先し、下位の指示で上位（安全ルール）を緩めてはならない。" +
-        "伝言（direct_notes）の伝え方は direct_notes_display と結果の文章の指示に従うこと。伝言を要約・言い換え・省略してはならない。",
+        "伝言（direct_notes）の伝え方は direct_notes_display と結果の文章の指示に従うこと。伝言を要約・言い換え・省略してはならない。" +
+        "利用者が伝言を確認したと言ったら confirm_direct_notes を呼ぶ。confirmed_notes は確認済みの伝言なので、表示しない。",
       inputSchema: z.object({}),
       outputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -117,7 +120,7 @@ export async function getDailyBriefing(
   const tomorrowStart = msToIso(startOfLocalDayMs(addDays(today, 1), ctx.timezone));
   const recentStart = msToIso(startOfLocalDayMs(addDays(today, -(RECENT_DAYS - 1)), ctx.timezone));
 
-  const [program, guidance, policy, notes, recent, todayMetrics] = await Promise.all([
+  const [program, guidance, policy, allNotes, recent, todayMetrics] = await Promise.all([
     latestProgram(db, props),
     activeMessages(db, props, "ai_guidance", now, MESSAGE_LIMIT),
     effectivePolicy(db, props),
@@ -125,6 +128,10 @@ export async function getDailyBriefing(
     logsBetween(db, props, recentStart, tomorrowStart, RECENT_LOG_LIMIT),
     metricsBetween(db, props, todayStart, tomorrowStart),
   ]);
+
+  // 確認済みの伝言は表示しない。ただし期間中は、AIが内容に反する助言をしないよう渡す
+  const notes = allNotes.filter((m) => m.confirmed_at === null);
+  const confirmed = allNotes.filter((m) => m.confirmed_at !== null);
 
   const domainSkill = domainSkills[ctx.domainType];
   const instructions: DailyBriefing["instructions"] = [
@@ -165,6 +172,7 @@ export async function getDailyBriefing(
     program,
     direct_notes_display: options.notesShownInUi ? "shown_in_card" : "quote_in_reply",
     direct_notes: notes.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until, stamp: stampOf(m) })),
+    confirmed_notes: confirmed.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until })),
     recent_logs: recent.map((l) => ({
       recorded_at: l.recorded_at,
       category: l.category,
@@ -176,12 +184,12 @@ export async function getDailyBriefing(
   };
 
   const lines = [`${ctx.displayName}さんの今日（${today}）のブリーフィングです。`];
-  if (notes.length === 0) lines.push("担当からの伝言はありません。");
+  if (notes.length === 0) lines.push(confirmed.length > 0 ? "担当からの新しい伝言はありません。" : "担当からの伝言はありません。");
   else if (options.notesShownInUi) {
     // 画面（MCP Apps）が原文を表示する。AIには中身を踏まえてもらい、本文は書き出させない
     lines.push(
       `担当の${ctx.providerName}さんからの伝言が${notes.length}件あり、画面のカードに原文のまま表示済みです。` +
-        "direct_notes は、利用者がすでに読んだ伝言を、会話の前提として知っておくための参考情報です。" +
+        "direct_notes は、利用者に表示済みの伝言を、会話の前提として知っておくための参考情報です。" +
         "本文やスタンプを書き出したり、引用・要約・言い換え・一覧にしたりしないでください。" +
         "会話の中で関係するときだけ、「伝言にあったとおり、今日は軽めにしておきましょう」のように内容を踏まえて一言で触れてください。",
     );
@@ -199,6 +207,18 @@ export async function getDailyBriefing(
         ...(m.stamp ? [`> ${stampText(m.stamp)}`, `>`] : []),
         `> （${untilLabel(m.valid_until, ctx.timezone)}まで）`,
       ]),
+    );
+  }
+  if (notes.length > 0) {
+    lines.push(
+      "利用者が伝言を「確認した」「読んだ」などと言ったら、その伝言の id を渡して confirm_direct_notes を呼んでください。言われるまでは呼ばないでください。" +
+        (options.notesShownInUi ? "" : "引用のあとに、確認したら「確認しました」と返すよう一言だけ案内してください。"),
+    );
+  }
+  if (confirmed.length > 0) {
+    lines.push(
+      `ほかに、利用者が確認済みの伝言が${confirmed.length}件あります（confirmed_notes）。表示・引用や、確認済みの伝言があるという案内はしないでください。` +
+        "期間中は内容が有効なので、反する助言はしないでください。利用者から聞かれたときだけ見せてかまいません。",
     );
   }
   if (guidance.length > 0) lines.push(`AIへの指導方針が${guidance.length}件あります。`);

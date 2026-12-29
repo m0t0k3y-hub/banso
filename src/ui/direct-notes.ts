@@ -7,7 +7,7 @@ import html from "./direct-notes.html";
  * get_daily_briefing の結果をこの画面で表示する。対応していないAIアプリでは、結果の文章（引用）で伝える。
  * 中身を変えたら URI の版も上げる（AIアプリが画面をキャッシュするため）。
  */
-export const DIRECT_NOTES_UI_URI = "ui://banso/direct-notes-v2.html";
+export const DIRECT_NOTES_UI_URI = "ui://banso/direct-notes-v3.html";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 
 /** 読み込めるのは、お店のスタンプ画像（自分のサーバー）だけ。通信と埋め込みは一切許さない */

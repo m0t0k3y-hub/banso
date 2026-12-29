@@ -17,6 +17,7 @@ const TOOL_LIMITERS = {
   list_stamps: "RATE_READ",
   list_guidance_policies: "RATE_READ",
   record_daily_activity: "RATE_RECORD",
+  confirm_direct_notes: "RATE_RECORD",
   set_timed_message: "RATE_RECORD",
   assign_guidance_policy: "RATE_RECORD",
   update_client_program: "RATE_PROGRAM",

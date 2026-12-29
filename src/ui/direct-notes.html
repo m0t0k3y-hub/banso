@@ -31,6 +31,22 @@
   img.stamp { object-fit: contain; filter: none; border-radius: 8px; }
   .stamp-text { margin: 8px 0 0; font-size: 15px; font-weight: 700; }
   .until { margin: 8px 0 0; font-size: 12px; opacity: 0.75; }
+  .confirm { margin: 10px 0 0; font-size: 13px; font-weight: 700; clear: both; }
+  .confirm button {
+    min-height: 44px;
+    padding: 0 18px;
+    border: 1px solid #8a5d00;
+    border-radius: 22px;
+    background: #fff;
+    color: #5c3f00;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .confirm button:disabled { opacity: 0.6; cursor: default; }
+  .confirm button:focus-visible { outline: 3px solid #1a66c9; outline-offset: 2px; }
+  .confirm .error { margin: 6px 0 0; font-weight: 400; }
+  [data-theme="dark"] .confirm button { background: #54431a; color: #fff3d1; border-color: #f0b429; }
   [data-theme="dark"] .note { background: #3b2f10; color: #f7e9c4; border-left-color: #f0b429; }
 </style>
 </head>
@@ -53,6 +69,10 @@
   const root = document.getElementById("notes");
   let nextId = 1;
   const pending = new Map();
+  /** AIアプリが、画面からのツール呼び出しを中継できるか。分かるまでは null */
+  let canCallTools = null;
+  let lastResult = null;
+  const confirmedIds = new Set();
 
   const send = (message) => window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
   const request = (method, params) =>
@@ -105,7 +125,41 @@
     return image;
   }
 
+  /** 「確認しました」ボタン。押すとサーバーに記録し、次からこの伝言は表示されない */
+  function confirmNode(note) {
+    if (canCallTools === null || !note.id) return null;
+    const area = document.createElement("div");
+    area.className = "confirm";
+    area.setAttribute("aria-live", "polite");
+    if (!canCallTools) {
+      area.textContent = "読んだら「確認しました」と送ってください";
+      return area;
+    }
+    if (confirmedIds.has(note.id)) {
+      area.textContent = "✓ 確認しました";
+      return area;
+    }
+    const button = el("button", "", "確認しました");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      area.querySelector(".error")?.remove();
+      try {
+        const result = await request("tools/call", { name: "confirm_direct_notes", arguments: { note_ids: [note.id] } });
+        if (!result || result.isError) throw new Error("failed");
+        confirmedIds.add(note.id);
+        area.textContent = "✓ 確認しました";
+      } catch {
+        button.disabled = false;
+        area.append(el("p", "error", "送れませんでした。もう一度押すか、「確認しました」と送ってください"));
+      }
+    });
+    area.append(button);
+    return area;
+  }
+
   function render(result) {
+    lastResult = result;
     const data = result && result.structuredContent;
     const notes = data && Array.isArray(data.direct_notes) ? data.direct_notes : [];
     const provider = (data && data.client && data.client.provider_name) || "担当者";
@@ -122,6 +176,8 @@
         else card.append(body, ...(stamp ? [stamp] : []));
         const until = untilLabel(note.valid_until, timeZone);
         if (until) card.append(el("p", "until", `（${until}）`));
+        const confirm = confirmNode(note);
+        if (confirm) card.append(confirm);
         return card;
       }),
     );
@@ -158,13 +214,15 @@
   });
 
   request("ui/initialize", {
-    appInfo: { name: "banso-direct-notes", version: "2.0.0" },
+    appInfo: { name: "banso-direct-notes", version: "3.0.0" },
     appCapabilities: {},
     protocolVersion: PROTOCOL_VERSION,
   })
     .then((result) => {
       applyContext(result && result.hostContext);
+      canCallTools = Boolean(result && result.hostCapabilities && result.hostCapabilities.serverTools);
       send({ method: "ui/notifications/initialized", params: {} });
+      if (lastResult) render(lastResult);
       reportSize();
     })
     .catch(() => {});

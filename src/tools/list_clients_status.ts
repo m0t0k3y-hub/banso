@@ -42,6 +42,8 @@ const outputSchema = z.object({
       days_since_last_record: z.number().int().nullable(),
       alert: z.enum(["urgent", "caution", "inactive"]).nullable(),
       latest_alert_summary: z.string().nullable(),
+      /** 有効な伝言のうち、本人がまだ確認していない件数 */
+      unconfirmed_notes: z.number().int(),
       status: z.enum(["active", "deactivated"]),
       ...deactivationSchema,
     }),
@@ -60,6 +62,7 @@ export function registerListClientsStatus(server: McpServer, props: ProviderProp
         "担当顧客の状況を、注意が必要な順（urgent → caution → inactive → その他）に返す。" +
         "「今日気をつける人は？」のような質問や、名前から client_id を調べるときに呼ぶ。" +
         "urgent / caution は直近7日の体調の記録、inactive は記録が途切れていることを表す。" +
+        "unconfirmed_notes は、有効な伝言のうち顧客がまだ確認していない件数。" +
         "オーナーには店の全顧客、スタッフには自分の担当だけが返る。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
@@ -141,6 +144,7 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
         : null,
       alert: ALERTS[row.rank] ?? null,
       latest_alert_summary: row.alert_summary,
+      unconfirmed_notes: row.unconfirmed_notes,
       status: row.status,
       ...deactivationInfo(row),
     })),

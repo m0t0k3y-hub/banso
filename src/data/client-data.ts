@@ -89,9 +89,11 @@ export interface ActiveMessage extends StampColumns {
   valid_from: string;
   valid_until: string;
   created_at: string;
+  /** 顧客が確認した日時。指導方針では常に null */
+  confirmed_at: string | null;
 }
 
-/** 有効な伝言・指導方針（期間内・取り消しなし）を登録日時の新しい順に（docs/detailed-design.md 3章） */
+/** 有効な伝言・指導方針（期間内・取り消しなし。確認済みを含む）を登録日時の新しい順に（docs/detailed-design.md 3章） */
 export async function activeMessages(
   db: D1Database,
   ref: ClientRef,
@@ -101,7 +103,7 @@ export async function activeMessages(
 ): Promise<ActiveMessage[]> {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.body, ${STAMP_COLUMNS}, m.valid_from, m.valid_until, m.created_at
+      `SELECT m.id, m.body, ${STAMP_COLUMNS}, m.valid_from, m.valid_until, m.created_at, m.confirmed_at
          FROM timed_messages m ${STAMP_JOIN}
         WHERE m.workspace_id = ? AND m.client_id = ? AND m.kind = ?
           AND m.revoked_at IS NULL AND m.valid_from <= ? AND m.valid_until > ?
@@ -111,6 +113,33 @@ export async function activeMessages(
     .bind(ref.workspace_id, ref.user_id, kind, now, now, limit)
     .all<ActiveMessage>();
   return results;
+}
+
+/**
+ * 本人あての伝言を確認済みにする（docs/detailed-design.md 16章）。確認済みなら最初の日時を残す。
+ * 期限切れや取り消しのあとでも、前に表示されたカードから確認できる。
+ * 1件でも本人の伝言でない・開始前なら、何も書かずに null。
+ */
+export async function confirmNotes(
+  db: D1Database,
+  ref: ClientRef,
+  ids: string[],
+  now: string,
+): Promise<{ id: string; confirmed_at: string }[] | null> {
+  const target = `workspace_id = ? AND client_id = ? AND kind = 'direct_note' AND valid_from <= ?
+          AND id IN (${ids.map(() => "?").join(", ")})`;
+  const binds = [ref.workspace_id, ref.user_id, now, ...ids];
+  const [, read] = await db.batch<{ id: string; confirmed_at: string }>([
+    db
+      .prepare(
+        `UPDATE timed_messages SET confirmed_at = ?
+          WHERE ${target} AND confirmed_at IS NULL
+            AND (SELECT COUNT(*) FROM timed_messages WHERE ${target}) = ?`,
+      )
+      .bind(now, ...binds, ...binds, ids.length),
+    db.prepare(`SELECT id, confirmed_at FROM timed_messages WHERE ${target} ORDER BY created_at DESC, id DESC`).bind(...binds),
+  ]);
+  return read!.results.length === ids.length ? read!.results : null;
 }
 
 export interface ProgramVersion {
