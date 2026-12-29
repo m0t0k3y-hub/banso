@@ -19,7 +19,7 @@ async function rpc<T>(path: string, userId: string, method: string, params: Reco
 
 describe("伝言の表示画面（MCP Apps、docs/detailed-design.md 12章）", () => {
   it("get_daily_briefing に画面が結び付いている", async () => {
-    const { result } = await rpc<{ tools: { name: string; _meta?: { ui?: { resourceUri?: string } } }[] }>(
+    const { result } = await rpc<{ tools: { name: string; _meta?: { ui?: { resourceUri?: string; visibility?: string[] } } }[] }>(
       "/mcp/client",
       s.clientId,
       "tools/list",
@@ -27,7 +27,10 @@ describe("伝言の表示画面（MCP Apps、docs/detailed-design.md 12章）", 
     const briefing = result!.tools.find((t) => t.name === "get_daily_briefing")!;
     expect(briefing._meta?.ui?.resourceUri).toBe(DIRECT_NOTES_UI_URI);
     // ほかのツールには画面を付けない
-    expect(result!.tools.filter((t) => t._meta?.ui).map((t) => t.name)).toEqual(["get_daily_briefing"]);
+    expect(result!.tools.filter((t) => t._meta?.ui?.resourceUri).map((t) => t.name)).toEqual(["get_daily_briefing"]);
+    // 「確認しました」ボタンは、画面からこのツールを呼ぶ
+    expect(result!.tools.find((t) => t.name === "confirm_direct_notes")!._meta?.ui?.visibility).toEqual(["model", "app"]);
+    expect(html).toContain('name: "confirm_direct_notes"');
   });
 
   it("画面を読み出せ、外部への通信は許さず、読み込めるのは自分のサーバーの画像だけ", async () => {

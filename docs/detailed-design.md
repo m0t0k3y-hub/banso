@@ -23,6 +23,7 @@
 | 1.15 | 2026-12-26 | 決定29・30（伝言のスタンプ、お店の画像）を反映（2.4・4.2・4.5・4.8・4.10・5章・12章）し、2.6・4.15・14章を新設。 |
 | 1.16 | 2026-12-26 | 決定31（伝言・指導方針は、内容を確認してから登録する）を反映（4.1・4.10）。 |
 | 1.17 | 2026-12-29 | 決定32（お店の指導方針の型）を反映（4.2・4.5・4.8・5章）し、2.7・4.16〜4.18・15章を新設。 |
+| 1.18 | 2026-12-29 | 決定33（伝言の確認とアーカイブ）を反映（2.4・4.2・4.5・4.7・4.8・5章・12章）し、4.19・16章を新設。 |
 
 ## **本書の位置づけ**
 
@@ -145,6 +146,7 @@ CREATE TABLE timed_messages (
     revoked_by TEXT REFERENCES users(id),
     created_at TEXT NOT NULL,
     stamp TEXT CHECK (stamp IS NULL OR kind = 'direct_note'), -- 14章。共通スタンプの id か workspace_stamps.id
+    confirmed_at TEXT CHECK (confirmed_at IS NULL OR kind = 'direct_note'), -- 16章。顧客が確認した日時
     CHECK (valid_from < valid_until)
 );
 CREATE INDEX idx_timed_messages_client ON timed_messages (workspace_id, client_id, kind, valid_until);
@@ -238,6 +240,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | **重なり** | 有効期間内（`valid_from <= 現在 < valid_until`、取り消し済みを除く）のものはすべて有効。`get_daily_briefing` は種類ごとに登録日時の降順で返す。 |
 | **食い違い** | 指導方針どうしが矛盾する場合は新しいほうを優先するよう顧客用SKILL（共通層）に明記する。ただし安全ルールを緩める指示は新しくても無効（基本設計6.2）。 |
 | **上限** | 1顧客あたり、同時に有効なものは種類ごとに5件まで。6件目の登録は `isError: true` で拒否し、「古いものを取り消すか期限を短くしてください」と返して事業者側AIに整理させる。将来開始予定のものも、期間が重なる時点の件数で判定する。 |
+| **確認済みの伝言** | 顧客が確認した伝言（16章）も、期間中は有効なものとして件数に数える。 |
 | **本文** | 1件500文字まで。 |
 | **期間** | `valid_until` は必須で、登録時点から最長90日先まで。`valid_from` を省略した場合は登録時点から。 |
 
@@ -280,13 +283,15 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
   "program": { "version": 3, "attributes": { "target_kcal": 2100, "protein_g": 140 }, "plan_text": "...", "updated_at": "..." },
   "direct_notes_display": "shown_in_card",
   "direct_notes": [ { "id": "...", "text": "水曜まで膝に負担のかかる種目は控えましょう", "valid_until": "...", "stamp": { "id": "takecare", "label": "お大事に", "emoji": "🩹", "image_url": null } } ],
+  "confirmed_notes": [ { "id": "...", "text": "今週は塩分を控えめに", "valid_until": "..." } ],
   "recent_logs": [ { "recorded_at": "...", "category": "meal", "summary": "...", "condition_level": "normal", "metrics": { "kcal": 650 } } ],
   "today_totals": { "kcal": 1250, "protein_g": 72, "fat_g": 40, "carb_g": 150 }
 }
 ```
 
 * `instructions`: 指示の5層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。優先度5はその顧客に使う型（15章）で、なければ省く。指導方針は新しい順・最大5件。
-* `direct_notes`: 有効な伝言を新しい順・最大5件。`stamp` は添えられたスタンプ（14章）で、なければ `null`。
+* `direct_notes`: 有効で、顧客がまだ確認していない伝言を新しい順（`confirmed_notes` と合わせて最大5件）。`stamp` は添えられたスタンプ（14章）で、なければ `null`。
+* `confirmed_notes`: 有効で、顧客が確認済みの伝言（16章）。顧客には見せず、AIが内容に反する助言をしないための参考情報として渡す。
 * `direct_notes_display`: 伝言の見せ方（決定26、12章）。`shown_in_card`＝画面のカードに原文のまま表示済み、`quote_in_reply`＝AIが返答の最初に引用で表示する。
 * 結果の文章（`content` のテキスト）は伝言の見せ方で出し分ける（12章）。
 * `recent_logs`: 直近7日（ワークスペースの日付基準）の記録を新しい順・最大20件。`summary`・`category`・`condition_level`・`metrics` のみの簡潔な形。
@@ -351,7 +356,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 ## **4.5 get_my_records（顧客・決定10）**
 
 * **引数**: `from` / `to`（任意。日付またはISO 8601）、`category`（任意）、`limit`（既定20・最大100）、`cursor`。読み取り専用。
-* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針。スタンプを含む）、`guidance_policy`（使っているお店の指導方針の名前と本文。15章）、`logs`（新しい順。全項目）、`next_cursor`。
+* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針。スタンプと、伝言を確認した日時 `confirmed_at` を含む。確認済みの伝言も返す）、`guidance_policy`（使っているお店の指導方針の名前と本文。15章）、`logs`（新しい順。全項目）、`next_cursor`。
 * 期間（決定17）: `from` / `to` を両方省略した場合は全期間を返す（開示請求に応えるため。`get_client_detail` の既定30日とは揃えない）。`from` はその時点を含む。`to` は日付ならその日の終わりまで、日時ならその時刻（秒）までを含む。
 * `profile`・`consent`・`program`・`active_messages` は2ページ目以降も毎回返す。登録日の項目名は `registered_at`（`users.created_at`）。
 * 事業者メモ（`provider_note`）は返さない（基本設計6.5）。
@@ -368,7 +373,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 
 * **引数**: `name_query`（任意・表示名の部分一致）、`alert_only`（任意・既定false）、`status`（`active` / `deactivated` / `all`、既定 `active`）、`assigned_provider_id`（任意・オーナーのみ。スタッフが指定すると `FORBIDDEN_ACTION`）、`limit`、`cursor`。読み取り専用。
 * **スコープ**: スタッフは自分の担当顧客のみ、オーナーはワークスペース全顧客（基本設計6.1）。
-* **戻り値（顧客ごと）**: `client_id`、`display_name`、`assigned_provider`（ID・名前）、`last_recorded_at`、`days_since_last_record`、`alert`（`urgent` / `caution` / `inactive` / `null`）、`latest_alert_summary`（直近7日の最も重い記録の `summary` 先頭100字）、`status`。退会済み・契約終了の顧客は `deactivated_at`、`deletion_scheduled_at`、`deactivation_reason`、`deactivated_by_role`（`client` / `provider`）を付ける。
+* **戻り値（顧客ごと）**: `client_id`、`display_name`、`assigned_provider`（ID・名前）、`last_recorded_at`、`days_since_last_record`、`alert`（`urgent` / `caution` / `inactive` / `null`）、`latest_alert_summary`（直近7日の最も重い記録の `summary` 先頭100字）、`unconfirmed_notes`（有効な伝言のうち、顧客がまだ確認していない件数。16章）、`status`。退会済み・契約終了の顧客は `deactivated_at`、`deletion_scheduled_at`、`deactivation_reason`、`deactivated_by_role`（`client` / `provider`）を付ける。
 * **アラート判定**: 直近7日に `urgent` → `urgent`、直近7日に `caution` → `caution`、最終記録から `workspaces.inactivity_alert_days` 日以上（記録が一度もない場合は登録日から）→ `inactive`。
 * **並び順**: `urgent` → `caution` → `inactive` → その他。同じ区分内は最終記録が新しい順（`inactive` は古い順）。
 * **日数の数え方**: すべて店の日付で数える。「直近7日」は今日を含む7日間。`inactive` は、最終記録の日（なければ登録日）から今日までの日数が `inactivity_alert_days` 以上のとき。記録が一度もない顧客の `days_since_last_record` は `null`。
@@ -381,7 +386,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 * **戻り値**:
   * `profile`: 表示名、担当事業者、状態、登録日、同意日時（退会情報は4.7と同じ項目）
   * `provider_note`
-  * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`stamp`、`valid_from`、`valid_until`、登録者）。取り消しに使う。
+  * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`stamp`、`valid_from`、`valid_until`、登録者、`confirmed_at`＝顧客が伝言を確認した日時。`null` は未確認で、指導方針では常に `null`）。取り消しと、確認状況を見るのに使う。
   * `guidance_policy`: 使っているお店の指導方針の型（`id`・`name`・`version`・`selected`。`selected` が `false` なら標準）。型がなければ `null`。
   * `program`: 最新版、および直近5版の履歴（版ごとに `changed_by`、`change_reason`、`created_at`、変更された項目の「旧値 → 新値」）。変更点はサーバーが前の版との差分で算出する。
   * `logs`: 期間内の記録（新しい順・全項目）、`next_cursor`
@@ -471,6 +476,14 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 * **権限**: スタッフは自分の担当顧客、オーナーは店の全顧客。
 * **2段階確認**: 1回目の `preview` に「今の型 → 新しい型」と新しい型の本文を出す。確認のあとで、今の選択や型の本文が変わっていたら `CONFIRM_INVALID`。
 
+## **4.19 confirm_direct_notes（顧客・決定33）**
+
+* **引数**: `note_ids`（必須・1〜10件。`get_daily_briefing` の `direct_notes` の `id`）。`destructiveHint: false`、`idempotentHint: true`。
+* **動作**: 本人あての伝言の `confirmed_at` に現在の日時を記録する。確認済みのものは最初の日時を残すので、何度呼んでも同じ結果になる（冪等キーと2段階確認は使わない）。
+* **検証**: 1件でも、存在しない・他人あて・指導方針・開始前のものがあれば `NOT_FOUND` とし、1件も記録しない。期限切れ・取り消し済みの伝言は、前に表示されたカードから押されることがあるため受け付ける。
+* **戻り値**: `confirmed`（`id`・`confirmed_at` の配列）。
+* AIのほか、伝言のカードのボタンからも呼ぶ（`_meta.ui.visibility` は `["model", "app"]`）。
+
 # **5. レート制限値（決定14）**
 
 * **方式**: Workersのレート制限バインディング（`[[ratelimits]]`、`simple` 型、`period = 60`）を使う。トークン検証後に `user_id + ツール名`（全体上限は `user_id`）をキーに数える。Cloudflare WAFのレート制限ルールは使わない（ユーザーIDを参照できないため）。カウンタは拠点ごとの概算である。
@@ -479,7 +492,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | 対象 | 上限 |
 | :---- | :---- |
 | 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`, `list_stamps`, `list_guidance_policies`） | 各60回 |
-| `record_daily_activity`, `set_timed_message`, `assign_guidance_policy` | 各30回 |
+| `record_daily_activity`, `confirm_direct_notes`, `set_timed_message`, `assign_guidance_policy` | 各30回 |
 | `update_client_program`, `manage_guidance_policy` | 20回 |
 | `create_invite` | 10回 |
 | `request_withdrawal`, `end_client_contract`, `reassign_client` | 各5回 |
@@ -569,8 +582,8 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 
 担当事業者からの伝言（`direct_note`）は担当者の言葉なので、AIに要約・言い換えさせず、原文のまま顧客に見せる。試験環境（ChatGPT）では、文章で「そのまま表示して」と頼むだけでは言い換え・混在・欠落が起きたため、画面のカードで表示する。
 
-* **カード**: MCP Apps（拡張 `io.modelcontextprotocol/ui`、仕様 2026-01-26）の画面 `ui://banso/direct-notes-v2.html`（MIME `text/html;profile=mcp-app`）を顧客用エンドポイントにだけ登録し、`get_daily_briefing` の `_meta.ui.resourceUri` に結び付ける。カードは伝言ごとに「📩 担当 {担当者名}さんからの伝言」の見出し、本文（改行を保つ）、添えられたスタンプ（14章）、期限（「（12月27日まで）」）を表示する。背景は薄い黄色、左に縦線。伝言がなければ何も表示しない。
-* **画面の作り**: 外部のライブラリ・通信を使わない。読み込めるのは、自分のサーバー（`PUBLIC_ORIGIN`）が配信するお店のスタンプ画像だけ（CSPの `resourceDomains`。ほかのドメインは空）。本文は文字として入れ、HTMLとして解釈しない。AIアプリ（親の枠）以外からのメッセージは無視する。画面の中身を変えるときは URI の版（`-v2`）を上げる。
+* **カード**: MCP Apps（拡張 `io.modelcontextprotocol/ui`、仕様 2026-01-26）の画面 `ui://banso/direct-notes-v3.html`（MIME `text/html;profile=mcp-app`）を顧客用エンドポイントにだけ登録し、`get_daily_briefing` の `_meta.ui.resourceUri` に結び付ける。カードは伝言ごとに「📩 担当 {担当者名}さんからの伝言」の見出し、本文（改行を保つ）、添えられたスタンプ（14章）、期限（「（12月27日まで）」）、「確認しました」ボタン（16章）を表示する。背景は薄い黄色、左に縦線。伝言がなければ何も表示しない。
+* **画面の作り**: 外部のライブラリ・通信を使わない。読み込めるのは、自分のサーバー（`PUBLIC_ORIGIN`）が配信するお店のスタンプ画像だけ（CSPの `resourceDomains`。ほかのドメインは空）。本文は文字として入れ、HTMLとして解釈しない。AIアプリ（親の枠）以外からのメッセージは無視する。画面の中身を変えるときは URI の版（`-v3`）を上げる。
 * **見せ方の判定**: リクエストの `io.modelcontextprotocol/clientCapabilities` の `extensions["io.modelcontextprotocol/ui"].mimeTypes` に上記のMIMEがあれば `shown_in_card`、なければ（不明を含む）`quote_in_reply`。
 * **`shown_in_card` のときのAIへの文章**: 伝言はカードに表示済みで、`direct_notes` は会話の前提として知っておくための参考情報だと伝える。本文の書き出し・引用・要約・言い換え・一覧化はさせず、関係するときだけ内容を踏まえて一言で触れさせる。AIが伝言の中身を踏まえて会話できるよう、本文はAIにも渡す（カードと重複して書き出す可能性は残るが、原文はカードで守られる）。
 * **`quote_in_reply` のときのAIへの文章**: 見出しと引用（各行を `>` で始め、スタンプがあれば本文のあとに言葉で添え、最後に期限）を文章に入れ、返答の最初に一字も変えずに表示させる。
@@ -636,6 +649,21 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | **公開範囲** | 顧客が読む可能性がある。`get_my_records` でも名前と本文を返す。 |
 | **元に戻す** | 履歴の本文を渡して変更し直す（新しい版になる）。削除した型は戻せない。 |
 
+# **16. 伝言の確認とアーカイブ（決定33）**
+
+顧客が伝言（`direct_note`）を確認したことを記録し、事業者が確認状況を見られるようにする。確認済みの伝言は、顧客の画面に表示しない。指導方針（`ai_guidance`）は対象外。
+
+| 項目 | 規則 |
+| :---- | :---- |
+| **確認とみなす操作** | 顧客がカードの「確認しました」ボタンを押すか、AIに「確認した」「読んだ」などと伝えたとき。表示しただけでは確認済みにしない（読み飛ばした伝言が消え、事業者には読んだと見えてしまうため）。AIは自分の判断で確認済みにしない。 |
+| **カードのボタン** | AIアプリが画面からのツール呼び出しを中継できるとき（`ui/initialize` の結果の `hostCapabilities.serverTools`）だけ出す。中継できなければ「読んだら『確認しました』と送ってください」と案内する。伝言ごとに確認する。 |
+| **アーカイブ** | 確認済みの伝言は、次の `get_daily_briefing` から `direct_notes` に入れず、カードにも引用にも出さない。行は消さない。確認前に表示されたカードは、AIアプリの会話の履歴に残る。 |
+| **AIへの伝達** | 期間中は `confirmed_notes` としてAIに渡し続ける。「水曜まで膝に負担のかかる種目は控える」のような伝言に、確認のあとでAIが反する助言をしないため。 |
+| **見返す** | 期間中の確認済みの伝言は、顧客が頼めば `get_my_records` で見られる。 |
+| **事業者の見え方** | `get_client_detail` の `active_messages` の `confirmed_at` と、`list_clients_status` の `unconfirmed_notes`（件数）。確認済みの伝言も、期間中は事業者には見える。期限が切れた伝言は、これまでどおり返さない。 |
+| **件数の上限** | 確認済みの伝言も、期間中は同時5件の上限に数える（3章）。 |
+| **取り消し** | 確認後も取り消せる。取り消すとAIにも渡らなくなる。確認の取り消し（未確認に戻す）は作らない。 |
+
 # **付録. 決定ログ**
 
 | No | 日付 | 論点 | 決定 |
@@ -672,3 +700,4 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | 30 | 2026-12-26 | お店の画像の登録 | オーナーとスタッフが、AIから受け取る10分間のリンクで専用画面を開いて登録する。詳細は14章。 |
 | 31 | 2026-12-26 | 伝言・指導方針の登録前の確認 | AIに頼んで送る伝言は、内容を利用者に見せて同意を得てから登録する（決定12の「伝言は確認なし」を変更）。顧客が読む可能性のある指導方針も同じ扱いにし、取り消しは確認なしのまま。詳細は4.10。 |
 | 32 | 2026-12-29 | 顧客ごとの指導方針 | 店が指導方針の「型」を複数作り、顧客ごとに選ぶ。選ばなければ標準を使う（標準に足す案、顧客ごとに書いて差し替える案と比べて選択）。型と標準はオーナーが直接書き、運営者の事前確認はしない。詳細は15章。 |
+| 33 | 2026-12-29 | 伝言の確認とアーカイブ | 顧客がカードのボタンかAIへの返事で確認を伝えたときに確認済みとし（表示しただけで確認済みにする案と比べて選択）、次から表示しない。事業者は確認日時と未確認の件数を見られる。詳細は16章。 |

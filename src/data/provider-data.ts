@@ -157,6 +157,8 @@ export interface ClientStatusRow extends Deactivated {
   provider_name: string;
   last_recorded_at: string | null;
   alert_summary: string | null;
+  /** 有効な伝言のうち、顧客がまだ確認していない件数 */
+  unconfirmed_notes: number;
   /** 並び順の区分: 0=urgent 1=caution 2=inactive 3=その他 4=退会済み */
   rank: number;
   /** 区分内の並び順に使う日時（最終記録。なければ登録日時） */
@@ -187,6 +189,7 @@ export async function clientStatusPage(
   nowMs: number,
 ): Promise<{ rows: ClientStatusRow[]; hasMore: boolean }> {
   const scope = clientScope(props, nowMs);
+  const now = msToIso(nowMs);
   const where = [scope.where];
   const binds: (string | number)[] = [...scope.binds];
   if (q.status !== "all") {
@@ -236,6 +239,9 @@ export async function clientStatusPage(
            FROM scoped s LEFT JOIN daily_logs a ON a.id = s.alert_log_id
        )
        SELECT r.id, r.display_name, r.status, r.last_recorded_at, r.alert_summary, r.rank, r.basis,
+              (SELECT COUNT(*) FROM timed_messages m
+                WHERE m.workspace_id = r.workspace_id AND m.client_id = r.id AND m.kind = 'direct_note'
+                  AND m.revoked_at IS NULL AND m.confirmed_at IS NULL AND m.valid_from <= ? AND m.valid_until > ?) AS unconfirmed_notes,
               r.deactivated_at, r.deactivation_reason, d.role AS deactivated_by_role,
               p.id AS provider_id, p.display_name AS provider_name
          FROM r JOIN users p ON p.id = r.assigned_provider_id LEFT JOIN users d ON d.id = r.deactivated_by
@@ -243,7 +249,7 @@ export async function clientStatusPage(
         ORDER BY r.rank, CASE WHEN r.rank = 2 THEN r.basis END ASC, CASE WHEN r.rank <> 2 THEN r.basis END DESC, r.id
         LIMIT ?`,
     )
-    .bind(q.alertSinceIso, ...binds, q.inactiveBeforeIso, ...outerBinds, q.limit + 1)
+    .bind(q.alertSinceIso, ...binds, q.inactiveBeforeIso, now, now, ...outerBinds, q.limit + 1)
     .all<ClientStatusRow>();
   return { rows: results.slice(0, q.limit), hasMore: results.length > q.limit };
 }
@@ -281,13 +287,15 @@ export interface MessageRow extends StampColumns {
   valid_from: string;
   valid_until: string;
   created_by: string;
+  /** 顧客が確認した日時。指導方針では常に null */
+  confirmed_at: string | null;
 }
 
 /** 有効な伝言・指導方針を、登録者の名前つきで新しい順に */
 export async function activeMessagesWithAuthor(db: D1Database, ref: ClientRef, now: string): Promise<MessageRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.kind, m.body, ${STAMP_COLUMNS}, m.valid_from, m.valid_until, u.display_name AS created_by
+      `SELECT m.id, m.kind, m.body, ${STAMP_COLUMNS}, m.valid_from, m.valid_until, m.confirmed_at, u.display_name AS created_by
          FROM timed_messages m JOIN users u ON u.id = m.created_by ${STAMP_JOIN}
         WHERE m.workspace_id = ? AND m.client_id = ? AND m.revoked_at IS NULL AND m.valid_from <= ? AND m.valid_until > ?
         ORDER BY m.created_at DESC, m.id DESC`,

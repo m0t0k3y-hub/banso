@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import type { ClientProps } from "../auth/props";
 import { commonSkills } from "../skills";
+import { registerConfirmDirectNotes } from "../tools/confirm_direct_notes";
 import { registerGetContactGuide } from "../tools/get_contact_guide";
 import { registerGetDailyBriefing } from "../tools/get_daily_briefing";
 import { registerGetMyRecords } from "../tools/get_my_records";
@@ -24,11 +25,12 @@ export function createClientServer(props: ClientProps, env: Env): McpServer {
 }
 
 /**
- * 顧客用ツール（docs/detailed-design.md 4.2〜4.6）。登録順 = tools/list の順。
+ * 顧客用ツール（docs/detailed-design.md 4.2〜4.6・4.19）。登録順 = tools/list の順。
  * すべてのクエリに `workspace_id = props.workspace_id AND client_id = props.user_id` を付ける（docs/basic-design.md 6.1）。
  */
 function registerClientTools(server: McpServer, props: ClientProps, env: Env): void {
   registerGetDailyBriefing(server, props, env.DB);
+  registerConfirmDirectNotes(server, props, env.DB);
   registerRecordDailyActivity(server, props, env.DB);
   registerGetContactGuide(server, props, env.DB);
   registerGetMyRecords(server, props, env.DB);

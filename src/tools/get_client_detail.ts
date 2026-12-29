@@ -73,6 +73,8 @@ const outputSchema = z.object({
       valid_from: z.string(),
       valid_until: z.string(),
       created_by: z.string(),
+      /** 顧客が伝言を確認した日時。null は未確認（指導方針は確認の対象外で常に null） */
+      confirmed_at: z.string().nullable(),
     }),
   ),
   program: z.object({
@@ -119,8 +121,9 @@ export function registerGetClientDetail(server: McpServer, props: ProviderProps,
     {
       title: "顧客のカルテ",
       description:
-        "顧客1人の記録・目標と変更履歴・有効な伝言・使っているお店の指導方針・日ごとの推移・事業者メモを返す。" +
+        "顧客1人の記録・目標と変更履歴・有効な伝言と顧客の確認状況・使っているお店の指導方針・日ごとの推移・事業者メモを返す。" +
         "セッション前の準備や振り返りで呼ぶ。provider_note は事業者だけのメモなので、顧客に見せる文章には含めない。" +
+        "active_messages の confirmed_at は、顧客が伝言（direct_note）を確認した日時（null は未確認）。" +
         "記録は新しい順で、next_cursor があれば cursor に渡して続きを読める。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
@@ -177,6 +180,7 @@ export async function getClientDetail(db: D1Database, props: ProviderProps, args
       valid_from: m.valid_from,
       valid_until: m.valid_until,
       created_by: m.created_by,
+      confirmed_at: m.confirmed_at,
     })),
     program: {
       current: current

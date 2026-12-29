@@ -65,13 +65,14 @@ describe("tools/list（顧客）", () => {
       result: { tools: { name: string; outputSchema?: unknown; annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }[] };
     };
     const tools = body.result.tools;
-    expect(tools.map((t) => t.name)).toEqual(["get_daily_briefing", "record_daily_activity", "get_contact_guide", "get_my_records", "request_withdrawal"]);
+    expect(tools.map((t) => t.name)).toEqual(["get_daily_briefing", "confirm_direct_notes", "record_daily_activity", "get_contact_guide", "get_my_records", "request_withdrawal"]);
     for (const t of tools) expect(t.outputSchema).toBeTruthy();
     expect(tools[0]!.annotations?.readOnlyHint).toBe(true);
-    expect(tools[1]!.annotations?.readOnlyHint).toBe(false);
-    expect(tools[2]!.annotations?.readOnlyHint).toBe(true);
+    expect(tools[1]!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(tools[2]!.annotations?.readOnlyHint).toBe(false);
     expect(tools[3]!.annotations?.readOnlyHint).toBe(true);
-    expect(tools[4]!.annotations?.destructiveHint).toBe(true);
+    expect(tools[4]!.annotations?.readOnlyHint).toBe(true);
+    expect(tools[5]!.annotations?.destructiveHint).toBe(true);
   });
 
   it("SDK には広いスキーマを渡しても、AI に見える引数の定義は厳密なまま", async () => {

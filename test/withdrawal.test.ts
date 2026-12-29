@@ -115,6 +115,7 @@ describe("request_withdrawal（docs/detailed-design.md 4.6）", () => {
       ["get_daily_briefing", {}],
       ["record_daily_activity", { entries }],
       ["get_contact_guide", {}],
+      ["confirm_direct_notes", { note_ids: [crypto.randomUUID()] }],
     ] as const) {
       const r = await callTool<Result>("/mcp/client", s.clientId, name, args);
       expect(r.structuredContent.error_code, name).toBe("NOT_FOUND");
