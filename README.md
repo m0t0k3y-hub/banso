@@ -37,3 +37,10 @@ pnpm ops workspace:create --name "店の名前" --domain fitness --line-url http
 ```
 
 既定ではローカルの D1 / KV が対象。本番に対して行うときは `--remote` を付ける（`pnpm exec wrangler login` が必要）。書き込みの前に内容を表示して確認する。招待リンクは一度しか表示されない。
+
+顧客が多い状態を試すときは、ダミー顧客（既定30人、直近30日の架空の記録つき）を登録する。店のIDは `workspace:list` で調べる。
+
+```sh
+pnpm ops demo:seed <店のID>
+pnpm ops demo:clear <店のID>   # ダミー顧客だけを消す
+```
