@@ -48,6 +48,9 @@
 | **UC-11** | 事業者 | `end_client_contract` | **顧客との契約終了**2段階確認（4.3.6）を経て担当顧客のアカウントを無効化し、30日後の完全削除を予約する。 |
 | **UC-12** | 事業者（オーナー） | `reassign_client` | **担当事業者の変更**オーナーが顧客の担当事業者を別の事業者に付け替える（スタッフの休暇・退職時の引き継ぎ）。 |
 | **UC-13** | 事業者 | `list_stamps` | **スタンプの確認と、お店の画像の登録**伝言に添えるスタンプの一覧と、お店の画像を登録・削除する画面のリンクを返す（詳細設計14章）。 |
+| **UC-14** | 事業者 | `list_guidance_policies` | **お店の指導方針の確認**顧客側AIへの指導方針の型の一覧、本文、変更履歴を見る（詳細設計15章）。 |
+| **UC-15** | 事業者（オーナー） | `manage_guidance_policy` | **お店の指導方針の管理**型を作る・直す・消す。標準の型を決める。 |
+| **UC-16** | 事業者 | `assign_guidance_policy` | **顧客ごとの指導方針の選択**顧客に使う型を選ぶ。選ばない顧客には標準を使う。 |
 
 # **3\. ユースケース図（Mermaid定義）**
 
@@ -75,6 +78,9 @@ flowchart LR
             UC11("UC-11: 顧客との契約を終了する")
             UC12("UC-12: 顧客の担当を替える（オーナー）")
             UC13("UC-13: 伝言のスタンプを確認・登録する")
+            UC14("UC-14: お店の指導方針を確認する")
+            UC15("UC-15: お店の指導方針を管理する（オーナー）")
+            UC16("UC-16: 顧客ごとの指導方針を選ぶ")
         end
     end
 
@@ -94,11 +100,14 @@ flowchart LR
     Provider --> UC11
     Provider --> UC12
     Provider --> UC13
+    Provider --> UC14
+    Provider --> UC15
+    Provider --> UC16
 ```
 
 ## **3.1 ユースケース図の読み解きポイント**
 
-* **エンドポイント境界**: 顧客と事業者が接続するMCPエンドポイントが物理的に分かれており、顧客側から事業者専用ツール（UC-04〜08、UC-11〜13）を呼び出すプロトコル上の経路が存在しない構造を明示しています。  
+* **エンドポイント境界**: 顧客と事業者が接続するMCPエンドポイントが物理的に分かれており、顧客側から事業者専用ツール（UC-04〜08、UC-11〜16）を呼び出すプロトコル上の経路が存在しない構造を明示しています。  
 * **自動連鎖（UC-2 to UC-1）**: 顧客が「今日何すればいい？」と発言した場合、AI側のシステムプロンプト（`SKILL.md`）により、記録や回答の前に必ず `get_daily_briefing`（UC-01）が内部で先行実行され、最新のコンテキストを取得します。サーバーは会話（セッション）を記憶しないため、「会話開始時」の判定はAIクライアント側の責務とし、サーバーは毎回DBから最新状態を返すだけの冪等な読み取りツールとして実装します。  
 * **公式LINEへのハンドオフ（UC-3 to LINE）**: AIが自律的に解決できない「予約変更の確定」や「重大な体調異常」が発生した場合、AIが直接処理するのではなく、外部連絡チャネルへ確実・迅速に誘導します。
 
@@ -207,7 +216,7 @@ flowchart TB
 
 ステートレス方式ではストリーム断・タイムアウト時にクライアントが同じ操作を再送し得るため、書き込み系ツールは二重登録を防ぐ。
 
-* 対象ツール: `record_daily_activity`, `update_client_program`, `set_timed_message`, `create_invite`, `request_withdrawal`, `end_client_contract`, `reassign_client`  
+* 対象ツール: `record_daily_activity`, `update_client_program`, `set_timed_message`, `create_invite`, `request_withdrawal`, `end_client_contract`, `reassign_client`, `manage_guidance_policy`, `assign_guidance_policy`  
 * 各ツールの入力スキーマに任意引数 `idempotency_key`（UUID）を設ける。AIクライアントが指定しない場合は、サーバーが `user_id + ツール名 + 正規化した引数のハッシュ + 時間窓（例: 10分）` から生成する。  
 * D1の `idempotency_keys` テーブル（`key`, `user_id`, `tool_name`, `result_json`, `created_at`）に結果を保存し、同一キーの再送には保存済み結果を返す。保持期間は24時間とし、Cron Triggerで削除。
 
@@ -239,7 +248,7 @@ CREATE TABLE idempotency_keys (
 1. **1回目（`confirm_token` なし）**: 実行せず、「何が起きるか」のプレビュー（例: 「佐藤さんのアカウントを無効化し、30日後に記録をすべて削除します」）と `confirm_token` を返す。ツール結果に「ユーザーに内容を確認し、同意を得てから `confirm_token` を付けて再度呼ぶこと」と明記する。  
 2. **2回目（`confirm_token` あり）**: トークンを検証して実行する。
 
-* **対象ツール**: `request_withdrawal`, `end_client_contract`, `update_client_program`（既存の目標値を上書きする場合）, `reassign_client`, `set_timed_message`（登録する場合。詳細設計4.10）  
+* **対象ツール**: `request_withdrawal`, `end_client_contract`, `update_client_program`（既存の目標値を上書きする場合）, `reassign_client`, `set_timed_message`（登録する場合。詳細設計4.10）, `manage_guidance_policy`, `assign_guidance_policy`  
 * **`confirm_token` の中身**: `user_id`, ツール名, 正規化した引数のハッシュ, 有効期限（発行から10分）をHMAC署名したもの。D1には保存しない。  
 * **検証**: 署名、有効期限、呼び出しユーザー・ツール名・引数ハッシュの一致を確認する。引数が1回目と変わっていれば拒否し、改めて1回目からやり直させる。  
 * **再利用の防止**: 2回目の実行は `idempotency_key` として `confirm_token` のハッシュを使い（4.3.4）、同じトークンでの再送は保存済み結果を返す。  
@@ -442,8 +451,8 @@ WHERE workspace_id = token.workspace_id
   * **業種層**: トークンの `workspace_id` から `domain_type` を解決し、該当する業種別 `SKILL.md` の要点を `get_daily_briefing` の結果に毎回同梱します。ツール一覧は業種で変えず、内容のみを切り替えます。  
 * **SKILLの管理**:  
   * 共通層・業種層の `SKILL.md` はリポジトリ内のMarkdownとして運営者が管理し、デプロイで更新します。版番号を付け、`get_daily_briefing` の結果にも版を含めます。  
-  * 店ごとの口調・重視する指標・店独自のルールは、ワークスペースの `skill_addendum`（追記欄、文字数上限あり）として運営者CLIで登録します。登録時に運営者が内容を確認し、安全ルールと矛盾するものは登録しません。事業者がSKILL本体を書き換える手段は設けません。  
-* **指示の層・範囲・優先順位**: AIに届く指示は次の4層です。下位の層は上位の層を「厳しくする（狭める）」ことはできても「緩める」ことはできず、食い違う場合は上位に従うことを共通層に明記します。
+  * 店ごとの口調・重視する指標・店独自のルールは、ワークスペースの `skill_addendum`（追記欄、文字数上限あり）として運営者CLIで登録します。登録時に運営者が内容を確認し、安全ルールと矛盾するものは登録しません。事業者がSKILL本体を書き換える手段は設けません。店が自分で書けるのは、最下位の「お店の指導方針」（詳細設計15章）だけです。  
+* **指示の層・範囲・優先順位**: AIに届く指示は次の5層です。下位の層は上位の層を「厳しくする（狭める）」ことはできても「緩める」ことはできず、食い違う場合は上位に従うことを共通層に明記します。
 
 | 優先度 | 層 | 書き手 | 書いてよい範囲 |
 | :---- | :---- | :---- | :---- |
@@ -451,6 +460,7 @@ WHERE workspace_id = token.workspace_id
 | 2 | 業種層SKILL | 運営者 | 業種の専門知識、記録の付け方、`condition_level` の判定基準 |
 | 3 | 店の追記欄（`skill_addendum`） | 運営者（店の要望を登録） | 口調、重視する指標、店独自のルール |
 | 4 | AIへの指導方針（`ai_guidance`） | 担当事業者 | その顧客への個別配慮（例: 膝に配慮して自重のみ）。安全ルールを緩める指示（例: 痛くても続けさせる）は無効 |
+| 5 | お店の指導方針の型 | オーナー | 顧客ごとに選ぶ、会話の進め方の土台（選ばなければ標準）。安全ルールを緩める指示は無効。運営者の事前確認はない |
 
 * **ラベル付き配信**: `get_daily_briefing` は各層を1つの文章に混ぜず、優先度と書き手を示す見出し付きの構造で返します（例: `{"priority": 1, "source": "運営者・安全ルール", "text": ...}`）。共通層の安全ルールは `server/discover` の `instructions` を読まないクライアントにも届くよう、ブリーフィングにも優先度1として毎回含めます。  
 * **汎用JSONスキーマ**:  
@@ -511,6 +521,7 @@ CREATE INDEX idx_daily_logs_client ON daily_logs (workspace_id, client_id, recor
 | :---- | :---- | :---- | :---- |
 | `direct_note`（伝言） | `set_timed_message` | 渡る（`get_daily_briefing`） | 顧客への直接のメッセージ。 |
 | `ai_guidance`（AIへの指導方針） | `set_timed_message` | 渡る（`get_daily_briefing`） | AIの指導トーン・配慮事項（例: 「膝に配慮し自重メニューのみ提案」）。顧客が読んでも問題ない書き方にする。 |
+| お店の指導方針の型 | `manage_guidance_policy` | 渡る（`get_daily_briefing`） | 顧客ごとに選ぶ、AIの会話の進め方。顧客が読んでも問題ない書き方にする。 |
 | `provider_note`（事業者メモ） | `update_client_program` | **渡らない**（`get_client_detail` でのみ返す） | 事業者間の引き継ぎ・内部メモ。 |
 
 * 事業者用SKILLと `set_timed_message` のツール説明に「`ai_guidance` は顧客が読む可能性がある。顧客への評価や内部メモは書かず、`provider_note` を使うこと」と明記する。  

@@ -8,6 +8,7 @@ import {
   logsBetween,
   metricsBetween,
 } from "../data/client-data";
+import { effectivePolicy } from "../data/guidance-policies";
 import { sumDailyTotals } from "../domains";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { DIRECT_NOTES_UI_URI, hostRendersApps } from "../ui/direct-notes";
@@ -79,7 +80,7 @@ export function registerGetDailyBriefing(server: McpServer, props: ClientProps, 
     {
       title: "今日のブリーフィング",
       description:
-        "会話の最初に必ず呼ぶ。担当事業者からの伝言、AIへの指導方針、現在の目標、直近7日の記録、今日の合計を返す。" +
+        "会話の最初に必ず呼ぶ。担当事業者からの伝言、AIへの指導方針、お店の指導方針、現在の目標、直近7日の記録、今日の合計を返す。" +
         "instructions は優先度の小さいものほど優先し、下位の指示で上位（安全ルール）を緩めてはならない。" +
         "伝言（direct_notes）の伝え方は direct_notes_display と結果の文章の指示に従うこと。伝言を要約・言い換え・省略してはならない。",
       inputSchema: z.object({}),
@@ -116,9 +117,10 @@ export async function getDailyBriefing(
   const tomorrowStart = msToIso(startOfLocalDayMs(addDays(today, 1), ctx.timezone));
   const recentStart = msToIso(startOfLocalDayMs(addDays(today, -(RECENT_DAYS - 1)), ctx.timezone));
 
-  const [program, guidance, notes, recent, todayMetrics] = await Promise.all([
+  const [program, guidance, policy, notes, recent, todayMetrics] = await Promise.all([
     latestProgram(db, props),
     activeMessages(db, props, "ai_guidance", now, MESSAGE_LIMIT),
+    effectivePolicy(db, props),
     activeMessages(db, props, "direct_note", now, MESSAGE_LIMIT),
     logsBetween(db, props, recentStart, tomorrowStart, RECENT_LOG_LIMIT),
     metricsBetween(db, props, todayStart, tomorrowStart),
@@ -147,6 +149,15 @@ export async function getDailyBriefing(
     source: "担当事業者・AIへの指導方針",
     items: guidance.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until })),
   });
+  // 期間つきの指導方針（その顧客だけの配慮）を、店の型より優先する（docs/detailed-design.md 15章）
+  if (policy) {
+    instructions.push({
+      priority: 5,
+      source: `お店の指導方針（${policy.name}）`,
+      version: String(policy.version),
+      text: policy.body,
+    });
+  }
 
   const briefing: DailyBriefing = {
     client: { display_name: ctx.displayName, provider_name: ctx.providerName, today, timezone: ctx.timezone },
@@ -191,5 +202,6 @@ export async function getDailyBriefing(
     );
   }
   if (guidance.length > 0) lines.push(`AIへの指導方針が${guidance.length}件あります。`);
+  if (policy) lines.push("お店の指導方針（instructions の優先度5）に沿って会話してください。");
   return toolOk(briefing, lines.join("\n"));
 }

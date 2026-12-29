@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
 import { logsPage } from "../data/client-data";
+import { effectivePolicy } from "../data/guidance-policies";
 import {
   activeMessagesWithAuthor,
   findClient,
@@ -61,6 +62,8 @@ const outputSchema = z.object({
     ...deactivationSchema,
   }),
   provider_note: z.string().nullable(),
+  /** 使っているお店の指導方針の型。selected が false なら、選んでいないため標準を使っている */
+  guidance_policy: z.object({ id: z.string(), name: z.string(), version: z.number().int(), selected: z.boolean() }).nullable(),
   active_messages: z.array(
     z.object({
       id: z.string(),
@@ -116,7 +119,7 @@ export function registerGetClientDetail(server: McpServer, props: ProviderProps,
     {
       title: "顧客のカルテ",
       description:
-        "顧客1人の記録・目標と変更履歴・有効な伝言・日ごとの推移・事業者メモを返す。" +
+        "顧客1人の記録・目標と変更履歴・有効な伝言・使っているお店の指導方針・日ごとの推移・事業者メモを返す。" +
         "セッション前の準備や振り返りで呼ぶ。provider_note は事業者だけのメモなので、顧客に見せる文章には含めない。" +
         "記録は新しい順で、next_cursor があれば cursor に渡して続きを読める。",
       inputSchema: advertisedInputSchema(inputSchema),
@@ -143,8 +146,9 @@ export async function getClientDetail(db: D1Database, props: ProviderProps, args
 
   const today = localDate(nowMs, ctx.timezone);
   const dayStart = (offset: number) => msToIso(startOfLocalDayMs(addDays(today, offset), ctx.timezone));
-  const [messages, versions, page, rows] = await Promise.all([
+  const [messages, policy, versions, page, rows] = await Promise.all([
     activeMessagesWithAuthor(db, client.ref, msToIso(nowMs)),
+    effectivePolicy(db, client.ref),
     // いちばん古い版の変更点も出せるよう、1つ前の版まで読む
     programVersions(db, client.ref, HISTORY_VERSIONS + 1),
     logsPage(db, client.ref, { ...query.data, limit: args.limit ?? DEFAULT_LIMIT }),
@@ -164,6 +168,7 @@ export async function getClientDetail(db: D1Database, props: ProviderProps, args
       ...deactivationInfo(client),
     },
     provider_note: client.provider_note,
+    guidance_policy: policy && { id: policy.id, name: policy.name, version: policy.version, selected: policy.selected },
     active_messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,
