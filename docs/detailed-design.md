@@ -22,6 +22,7 @@
 | 1.14 | 2026-12-24 | 決定28（業種層SKILLの構成と内容）を反映し、13章を新設。 |
 | 1.15 | 2026-12-26 | 決定29・30（伝言のスタンプ、お店の画像）を反映（2.4・4.2・4.5・4.8・4.10・5章・12章）し、2.6・4.15・14章を新設。 |
 | 1.16 | 2026-12-26 | 決定31（伝言・指導方針は、内容を確認してから登録する）を反映（4.1・4.10）。 |
+| 1.17 | 2026-12-29 | 決定32（お店の指導方針の型）を反映（4.2・4.5・4.8・5章）し、2.7・4.16〜4.18・15章を新設。 |
 
 ## **本書の位置づけ**
 
@@ -193,6 +194,41 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 * 画像は縮小済みで小さいため、別の保存先（R2など）を増やさずD1に置く。
 * 削除は画像を `NULL` にして `deleted_at` を記録する。送信済みの伝言が言葉（`label`）を参照するので、行は残す。
 
+## **2.7 guidance_policies / guidance_policy_versions（決定32）**
+
+```sql
+CREATE TABLE guidance_policies (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 30),
+    is_standard INTEGER NOT NULL DEFAULT 0 CHECK (is_standard IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    CHECK (is_standard = 0 OR deleted_at IS NULL)
+);
+CREATE UNIQUE INDEX idx_guidance_policies_name ON guidance_policies (workspace_id, name) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX idx_guidance_policies_standard ON guidance_policies (workspace_id) WHERE is_standard = 1;
+
+CREATE TABLE guidance_policy_versions (
+    policy_id TEXT NOT NULL REFERENCES guidance_policies(id),
+    version INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 2000),
+    changed_by TEXT NOT NULL REFERENCES users(id),
+    change_reason TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (policy_id, version)
+);
+
+ALTER TABLE client_profiles ADD COLUMN guidance_policy_id TEXT REFERENCES guidance_policies(id);
+CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
+```
+
+* 本文は追記型の版管理とし、`version` が最大の行を使う。標準の指定だけを変えたときは版を増やさない。
+* `client_profiles.guidance_policy_id` は顧客に選んだ型。`NULL` なら標準を使う。
+* 型は店のもので、顧客の物理削除では消えない。型の削除は `deleted_at` を記録し、選んでいた顧客（退会済みを含む）の選択を `NULL` に戻す。
+
 # **3. 伝言・指導方針が重なった場合の扱い（決定5）**
 
 伝言（`direct_note`）と指導方針（`ai_guidance`）は別々の行として `timed_messages` に保存する。テーブル定義は取り消し方法の決定後に2.4へ記載する。
@@ -238,7 +274,8 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
     { "priority": 2, "source": "運営者・業種別（fitness）", "version": "fitness-1.0.0", "text": "..." },
     { "priority": 3, "source": "店の追記", "text": "..." },
     { "priority": 4, "source": "担当事業者・AIへの指導方針", "items": [
-      { "id": "...", "text": "膝に配慮し自重メニューのみ提案", "valid_until": "2026-12-24T15:00:00Z" } ] }
+      { "id": "...", "text": "膝に配慮し自重メニューのみ提案", "valid_until": "2026-12-24T15:00:00Z" } ] },
+    { "priority": 5, "source": "お店の指導方針（標準）", "version": "3", "text": "..." }
   ],
   "program": { "version": 3, "attributes": { "target_kcal": 2100, "protein_g": 140 }, "plan_text": "...", "updated_at": "..." },
   "direct_notes_display": "shown_in_card",
@@ -248,7 +285,7 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 }
 ```
 
-* `instructions`: 指示の4層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。指導方針は新しい順・最大5件。
+* `instructions`: 指示の5層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。優先度5はその顧客に使う型（15章）で、なければ省く。指導方針は新しい順・最大5件。
 * `direct_notes`: 有効な伝言を新しい順・最大5件。`stamp` は添えられたスタンプ（14章）で、なければ `null`。
 * `direct_notes_display`: 伝言の見せ方（決定26、12章）。`shown_in_card`＝画面のカードに原文のまま表示済み、`quote_in_reply`＝AIが返答の最初に引用で表示する。
 * 結果の文章（`content` のテキスト）は伝言の見せ方で出し分ける（12章）。
@@ -314,7 +351,7 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 ## **4.5 get_my_records（顧客・決定10）**
 
 * **引数**: `from` / `to`（任意。日付またはISO 8601）、`category`（任意）、`limit`（既定20・最大100）、`cursor`。読み取り専用。
-* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針。スタンプを含む）、`logs`（新しい順。全項目）、`next_cursor`。
+* **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針。スタンプを含む）、`guidance_policy`（使っているお店の指導方針の名前と本文。15章）、`logs`（新しい順。全項目）、`next_cursor`。
 * 期間（決定17）: `from` / `to` を両方省略した場合は全期間を返す（開示請求に応えるため。`get_client_detail` の既定30日とは揃えない）。`from` はその時点を含む。`to` は日付ならその日の終わりまで、日時ならその時刻（秒）までを含む。
 * `profile`・`consent`・`program`・`active_messages` は2ページ目以降も毎回返す。登録日の項目名は `registered_at`（`users.created_at`）。
 * 事業者メモ（`provider_note`）は返さない（基本設計6.5）。
@@ -345,6 +382,7 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
   * `profile`: 表示名、担当事業者、状態、登録日、同意日時（退会情報は4.7と同じ項目）
   * `provider_note`
   * `active_messages`: 有効な伝言・指導方針（`id`、`kind`、`body`、`stamp`、`valid_from`、`valid_until`、登録者）。取り消しに使う。
+  * `guidance_policy`: 使っているお店の指導方針の型（`id`・`name`・`version`・`selected`。`selected` が `false` なら標準）。型がなければ `null`。
   * `program`: 最新版、および直近5版の履歴（版ごとに `changed_by`、`change_reason`、`created_at`、変更された項目の「旧値 → 新値」）。変更点はサーバーが前の版との差分で算出する。
   * `logs`: 期間内の記録（新しい順・全項目）、`next_cursor`
   * `trends`: 日ごとの集計。★項目（4.3）は日合計、`weight_kg`・`body_fat_pct`・`moisture_self` はその日の最新値、`condition_level` はその日の最も重い値。記録のない日は含めず、記録のない項目は `0` とせず省く。範囲は常に今日までの `trend_days` 日間で、`from` / `to` / `category` の影響を受けない。最新値を使う項目は、スキーマに `x-daily-latest: true` で示す。
@@ -414,6 +452,25 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 * **戻り値**: `common_stamps`（`id`・`label`・`emoji`・`use`＝使いどころ）、`shop_stamps`（`id`・`label`・`created_by`＝登録者の名前）、`shop_stamps_limit`、`manage_link`（`url`・`expires_at`。引数で頼んだときだけ）。
 * お店の画像は、担当に関係なく店の事業者全員に見せる。
 
+## **4.16 list_guidance_policies（事業者・決定32）**
+
+* **引数**: `policy_id`（任意）。読み取り専用。
+* **戻り値**: `policies`（標準を先頭に、`id`・`name`・`is_standard`・`excerpt`＝本文の先頭100字・`version`・`updated_at`・`client_count`）、`policies_limit`。`policy_id` を指定すると `detail`（本文の全文と直近5版の `history`。版ごとに名前・本文・変更者・理由・日時）も返す。
+* 型は店の事業者全員に見せる。`client_count` は見てよい範囲の有効な顧客だけを数え、標準には型を選んでいない顧客を含む。
+
+## **4.17 manage_guidance_policy（オーナーのみ・決定32）**
+
+* **引数**: `action`（`create` / `update` / `delete`、必須）、`policy_id`（`update`・`delete` で必須）、`name`（30字まで）、`body`（2,000字まで）、`is_standard`（任意）、`change_reason`（任意・200字まで）、`confirm_token`、`idempotency_key`。`destructiveHint: true`。
+* **権限**: オーナーのみ（スタッフは `FORBIDDEN_ACTION`）。
+* **2段階確認**: すべての操作。1回目の `preview` に本文の原文（変更なら今の本文と新しい本文）、標準の変化、使う顧客の人数を出す。削除では選んでいる顧客の名前と、その後どうなるかを出す。確認のあとで型の版・標準・（削除なら）選んでいる顧客が変わっていたら `CONFIRM_INVALID`。
+* **検証**: 名前は店の中で重複できない。型は1つの店に20件まで（`LIMIT_EXCEEDED`）。
+
+## **4.18 assign_guidance_policy（事業者・決定32）**
+
+* **引数**: `client_id`（必須）、`policy_id`（必須。`null` で標準に戻す）、`confirm_token`、`idempotency_key`。`destructiveHint: true`。
+* **権限**: スタッフは自分の担当顧客、オーナーは店の全顧客。
+* **2段階確認**: 1回目の `preview` に「今の型 → 新しい型」と新しい型の本文を出す。確認のあとで、今の選択や型の本文が変わっていたら `CONFIRM_INVALID`。
+
 # **5. レート制限値（決定14）**
 
 * **方式**: Workersのレート制限バインディング（`[[ratelimits]]`、`simple` 型、`period = 60`）を使う。トークン検証後に `user_id + ツール名`（全体上限は `user_id`）をキーに数える。Cloudflare WAFのレート制限ルールは使わない（ユーザーIDを参照できないため）。カウンタは拠点ごとの概算である。
@@ -421,9 +478,9 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 
 | 対象 | 上限 |
 | :---- | :---- |
-| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`, `list_stamps`） | 各60回 |
-| `record_daily_activity`, `set_timed_message` | 各30回 |
-| `update_client_program` | 20回 |
+| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`, `list_stamps`, `list_guidance_policies`） | 各60回 |
+| `record_daily_activity`, `set_timed_message`, `assign_guidance_policy` | 各30回 |
+| `update_client_program`, `manage_guidance_policy` | 20回 |
 | `create_invite` | 10回 |
 | `request_withdrawal`, `end_client_contract`, `reassign_client` | 各5回 |
 | 全ツール合計（ユーザー単位） | 120回 |
@@ -563,6 +620,22 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 * `/stamps/image/<id>` で、ログインなしで配信する。AIアプリの中のカードは、顧客のトークンを付けて画像を読めないため。`id` は推測できない。URLを知っていれば誰でも見られるので、顧客の顔や名前が分かる画像を使わないよう、登録画面に書く。
 * 1時間キャッシュさせる。このため、消した画像は最大1時間ほど見えることがある。
 
+# **15. お店の指導方針の型（決定32）**
+
+顧客側AIへの継続的な指示を、店が「型」（例「標準」「減量向け」）として作り、顧客ごとに1つ選ぶ。期間つきの指導方針（`ai_guidance`、3章）は、顧客1人の一時的な配慮に使う。
+
+| 項目 | 規則 |
+| :---- | :---- |
+| **使われる型** | 顧客に選んだ型。選んでいなければ標準。標準もなければ、何も渡さない（この機能の前と同じ動き）。 |
+| **標準との関係** | 選んだ型は標準の代わりに使う。両方は渡さない。 |
+| **標準** | 1つの店に1つまで。最初に作った型が自動で標準になることはなく、オーナーが指定する。 |
+| **優先順位** | 指示の最下位（優先度5）。安全ルール・業種層・店の追記・期間つきの指導方針と食い違うときは、そちらに従う。期間つきを上にするのは、その顧客だけの一時的な配慮を店全体の型より優先するため。 |
+| **書く人** | オーナーがAIに頼んで直接書く。運営者の事前確認はない。安全ルールを緩める内容は、書いてあっても無効（基本設計6.2）。店の追記欄（`skill_addendum`）は、これまでどおり運営者が登録する。 |
+| **選ぶ人** | 担当スタッフとオーナー。担当を替えても選んだ型は変わらない。 |
+| **反映** | 次の `get_daily_briefing` から。直した内容は、その型を使う顧客全員に反映される。 |
+| **公開範囲** | 顧客が読む可能性がある。`get_my_records` でも名前と本文を返す。 |
+| **元に戻す** | 履歴の本文を渡して変更し直す（新しい版になる）。削除した型は戻せない。 |
+
 # **付録. 決定ログ**
 
 | No | 日付 | 論点 | 決定 |
@@ -598,3 +671,4 @@ CREATE INDEX idx_workspace_stamps_workspace ON workspace_stamps (workspace_id, d
 | 29 | 2026-12-26 | 伝言のスタンプ | 伝言1件に1つ、任意で添えられる。オリジナルの共通スタンプ8種類に加え、お店の画像も使えるようにする（絵文字だけの案、共通だけの案と比べて選択）。 |
 | 30 | 2026-12-26 | お店の画像の登録 | オーナーとスタッフが、AIから受け取る10分間のリンクで専用画面を開いて登録する。詳細は14章。 |
 | 31 | 2026-12-26 | 伝言・指導方針の登録前の確認 | AIに頼んで送る伝言は、内容を利用者に見せて同意を得てから登録する（決定12の「伝言は確認なし」を変更）。顧客が読む可能性のある指導方針も同じ扱いにし、取り消しは確認なしのまま。詳細は4.10。 |
+| 32 | 2026-12-29 | 顧客ごとの指導方針 | 店が指導方針の「型」を複数作り、顧客ごとに選ぶ。選ばなければ標準を使う（標準に足す案、顧客ごとに書いて差し替える案と比べて選択）。型と標準はオーナーが直接書き、運営者の事前確認はしない。詳細は15章。 |

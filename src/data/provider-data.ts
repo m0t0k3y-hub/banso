@@ -37,7 +37,7 @@ export async function loadProviderContext(db: D1Database, props: ProviderProps):
  * 見てよい顧客の条件。u = 顧客の users、cp = client_profiles。
  * 退会から30日を過ぎた顧客は、物理削除の Cron が走る前でも見せない（docs/basic-design.md 6.3）。
  */
-function clientScope(props: ProviderProps, nowMs: number): { from: string; where: string; binds: string[] } {
+export function clientScope(props: ProviderProps, nowMs: number): { from: string; where: string; binds: string[] } {
   const staff = props.provider_role !== "owner";
   return {
     from: "users u JOIN client_profiles cp ON cp.client_id = u.id AND cp.workspace_id = u.workspace_id",

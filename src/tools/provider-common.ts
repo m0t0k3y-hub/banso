@@ -63,6 +63,15 @@ export function providerNotFound(field: string) {
   });
 }
 
+export function policyNotFound() {
+  return toolError({
+    code: "NOT_FOUND",
+    message: "指導方針の型が見つかりません。",
+    fixHint: "list_guidance_policies を呼び、返ってきた型の id を指定してください。",
+    fields: ["policy_id"],
+  });
+}
+
 /** 書き込みの対象にする顧客。権限外は NOT_FOUND、退会・契約終了済みは CONFLICT。 */
 export async function requireActiveClient(
   db: D1Database,
