@@ -155,6 +155,15 @@ describe("要対応の通知（docs/detailed-design.md 17章）", () => {
     expect(await notices()).toEqual([]);
   });
 
+  it("差出人が未設定のあいだは送らず、Cron も失敗にしない。設定したら残りを送る", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await env.DB.prepare("DELETE FROM ops_counters").run();
+    await queue();
+    await runScheduledJobs({ ...testEnv, ALERT_EMAIL_FROM: undefined } as unknown as Env, NOW);
+    expect(send).not.toHaveBeenCalled();
+    expect(await sendUrgentNotices(testEnv, NOW + HOUR)).toBe(2);
+  });
+
   it("Cron で送れなければ、運営者への通知に理由を書く", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await env.DB.prepare("DELETE FROM ops_alerts").run();

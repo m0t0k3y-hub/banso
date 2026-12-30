@@ -8,7 +8,7 @@ interface __BaseEnv_Env {
   /** Google の OAuth クライアントID・シークレット（事業者の本人確認） */
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
-  /** 運営者への通知メールの差出人と宛先（docs/basic-design.md 6.7） */
+  /** 通知メールの差出人と、運営者の宛先（docs/basic-design.md 6.7）。差出人が未登録のあいだ、要対応の通知は送らない */
   ALERT_EMAIL_FROM: string;
   ALERT_EMAIL_TO: string;
 }

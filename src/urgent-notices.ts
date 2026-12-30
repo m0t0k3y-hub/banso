@@ -46,6 +46,11 @@ export function sendUrgentNoticesSoon(clientId: string, nowMs: number): void {
  * メールアドレスが未登録の相手の行は、登録されるまで（24時間以内）残す。
  */
 export async function sendUrgentNotices(env: Env, nowMs: number, clientId: string | null = null): Promise<number> {
+  // 差出人のドメインを用意するまでは送らない。行は残るので、24時間以内に設定すれば届く
+  if (!env.ALERT_EMAIL_FROM) {
+    console.warn(JSON.stringify({ event: "urgent_notice", status: "not_configured" }));
+    return 0;
+  }
   const now = msToIso(nowMs);
   // 記録の直後の送信と Cron が重なっても二重に送らないよう、先に印を付けた分だけを送る
   const { results } = await env.DB.prepare(
@@ -94,7 +99,6 @@ export async function retryUrgentNotices(env: Env, nowMs: number): Promise<numbe
 }
 
 async function sendMail(env: Env, to: string): Promise<void> {
-  if (!env.ALERT_EMAIL_FROM) throw new Error("ALERT_EMAIL_FROM is not set");
   await env.ALERT_EMAIL.send({
     from: env.ALERT_EMAIL_FROM,
     to,

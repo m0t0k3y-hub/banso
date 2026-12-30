@@ -72,6 +72,32 @@ export function policyNotFound() {
   });
 }
 
+export function planNotFound() {
+  return toolError({
+    code: "NOT_FOUND",
+    message: "この顧客には有効な計画がありません。",
+    fixHint: "計画を作るときは save_client_plan を使ってください。",
+    fields: ["client_id"],
+  });
+}
+
+/** 計画を使えない業種 */
+export function plansUnsupported() {
+  return toolError({
+    code: "FORBIDDEN_ACTION",
+    message: "この業種では、まだ長期の計画を使えません。",
+    fixHint: "update_client_program の attributes と plan_text を使うよう案内してください。",
+  });
+}
+
+export function planConflict() {
+  return toolError({
+    code: "CONFLICT",
+    message: "ほかの人が同時に計画を変更したため、変更しませんでした。",
+    fixHint: "confirm_token を付けずにもう一度呼び、最新の内容で確認からやり直してください。",
+  });
+}
+
 /** 書き込みの対象にする顧客。権限外は NOT_FOUND、退会・契約終了済みは CONFLICT。 */
 export async function requireActiveClient(
   db: D1Database,
