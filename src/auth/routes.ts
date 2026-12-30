@@ -9,7 +9,7 @@ import { acceptInvite, findOpenInvite, inviteTokenHash } from "../data/invites";
 import { deletionScheduledMs } from "../data/deactivate-client";
 import { type AuthUser, findRegistration, findUserById, findUserByIdp, recordConsent, type Registration, toAuthProps } from "../data/users";
 import { addDays, localDate } from "../lib/time";
-import { CONSENT_VERSION } from "./consent";
+import { consentOf } from "./consent";
 import {
   exchangeIdpCode,
   IdpError,
@@ -19,7 +19,7 @@ import {
   idpAuthorizeUrl,
   newChallenge,
 } from "./idp";
-import { connectPage, healthConsentPage, invitePage, messagePage, otherShopPage, registeredPage } from "./pages";
+import { connectPage, consentPage, invitePage, messagePage, otherShopPage, registeredPage } from "./pages";
 import { authorizationServer, IDP_OF_ROLE, ORIGIN, RESOURCES, roleOfResource, SCOPES_SUPPORTED } from "./server";
 import { beginTransaction, finishTransaction, TransactionError } from "./transaction";
 
@@ -102,7 +102,7 @@ async function authorizeCallback(c: C, idp: IdpName): Promise<Response> {
   }
   if (user.status !== "active") return inactivePage(user, headers);
 
-  if (user.role === "client" && user.consent_version !== CONSENT_VERSION) {
+  if (user.role === "client" && user.consent_version !== (await requireRegistration(c.env.DB, user.id)).consent.version) {
     return askConsent(c.env, { type: "reconsent", userId: user.id, request }, headers);
   }
   return completeAuthorization(c.env, request, user, headers);
@@ -174,7 +174,13 @@ async function register(env: Env, idp: IdpName, tokenHash: string, identity: Idp
   return registeredPage(invite.workspace_name, idp === "line" ? RESOURCES.client : RESOURCES.provider, new Headers());
 }
 
-// --- 健康情報の同意 ---
+// --- 記録の取り扱いの同意 ---
+
+async function requireRegistration(db: D1Database, userId: string) {
+  const registration = await findRegistration(db, userId);
+  if (!registration) throw new TransactionError();
+  return { ...registration, consent: consentOf(registration.domain_type) };
+}
 
 async function askConsent(env: Env, pending: PendingConsent, headers = new Headers()): Promise<Response> {
   const shop =
@@ -182,7 +188,7 @@ async function askConsent(env: Env, pending: PendingConsent, headers = new Heade
   if (!shop) return inviteUnavailablePage();
   const { handle, cookie } = await beginTransaction(env, "consent", pending);
   headers.append("Set-Cookie", cookie);
-  return healthConsentPage(handle, shop.workspace_name, pending.type === "reconsent", headers);
+  return consentPage(consentOf(shop.domain_type), handle, shop.workspace_name, pending.type === "reconsent", headers);
 }
 
 authRoutes.post("/consent", async (c) => {
@@ -191,7 +197,11 @@ authRoutes.post("/consent", async (c) => {
   const agreed = form.decision === "approve";
 
   if (pending.type === "invite") {
-    if (agreed) return register(c.env, "line", pending.tokenHash, pending.identity, CONSENT_VERSION);
+    if (agreed) {
+      const invite = await findOpenInvite(c.env.DB, pending.tokenHash);
+      if (!invite) return inviteUnavailablePage();
+      return register(c.env, "line", pending.tokenHash, pending.identity, consentOf(invite.domain_type).version);
+    }
     logAuth("invite", "consent_denied");
     return messagePage(
       "登録していません",
@@ -206,7 +216,7 @@ authRoutes.post("/consent", async (c) => {
   const user = await findUserById(c.env.DB, pending.userId);
   if (!user) throw new TransactionError();
   if (user.status !== "active") return inactivePage(user);
-  await recordConsent(c.env.DB, user.id, CONSENT_VERSION);
+  await recordConsent(c.env.DB, user.id, (await requireRegistration(c.env.DB, user.id)).consent.version);
   return completeAuthorization(c.env, pending.request, user, new Headers());
 });
 

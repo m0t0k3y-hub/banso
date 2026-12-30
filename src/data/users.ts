@@ -1,6 +1,7 @@
 import type { IdpName } from "../auth/idp";
 import { type AuthProps, parseAuthProps } from "../auth/props";
 import { nowIso } from "../lib/time";
+import type { DomainType } from "../skills";
 
 /** 認証に使う列だけを引く */
 export interface AuthUser {
@@ -24,6 +25,7 @@ export function findUserByIdp(db: D1Database, idp: IdpName, sub: string): Promis
 
 export interface Registration {
   workspace_name: string;
+  domain_type: DomainType;
   timezone: string;
   deactivated_at: string | null;
 }
@@ -32,7 +34,7 @@ export interface Registration {
 export function findRegistration(db: D1Database, userId: string): Promise<Registration | null> {
   return db
     .prepare(
-      `SELECT w.name AS workspace_name, w.timezone, u.deactivated_at
+      `SELECT w.name AS workspace_name, w.domain_type, w.timezone, u.deactivated_at
          FROM users u JOIN workspaces w ON w.id = u.workspace_id WHERE u.id = ?`,
     )
     .bind(userId)

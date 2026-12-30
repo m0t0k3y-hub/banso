@@ -29,7 +29,8 @@
 
 - `src/index.ts`: Honoルーター。トークン検証（`OAuthResourceServer`。別エンドポイント向けのトークンは401）→ ロール突合（不一致は403）→ MCPハンドラー。
 - `src/auth/`: 認可サーバー（`server.ts`）、接続許可・IdPログイン・招待受諾・健康情報の同意の画面（`routes.ts` / `pages.ts`）、LINE / Google（`idp.ts`）。認可の途中状態はライブラリの `beginConsent` / `beginUpstream` を使い、招待とログイン後の同意だけ `transaction.ts` を使う。どちらもKVに10分だけ置く。
-- 同意文は `src/auth/consent.ts`。文面を変えたら必ず `CONSENT_VERSION` を変える（旧版の顧客に再同意を求めるため）。
+- 同意文は `src/auth/consent.ts`。業種ごとに分かれ、`consentOf` で選ぶ。文面を変えたら必ずその同意文の `version` を変える（旧版の顧客に再同意を求めるため）。
+- 体調を記録するかは業種で決まる（`src/domains.ts` の `tracksCondition`）。英会話は記録しない（詳細設計13章）。
 - `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
 - `src/ui/`: MCP Apps の画面（伝言のカード、詳細設計12章）。外部のライブラリ・通信を使わず（読み込めるのは自分のサーバーが配信するお店のスタンプ画像だけ）、本文は `textContent` で入れる。中身を変えたら URI の版を上げる。

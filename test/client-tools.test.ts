@@ -5,7 +5,7 @@ import { msToIso, nowIso } from "../src/lib/time";
 import { commonSkills, domainSkills } from "../src/skills";
 import type { DailyBriefing } from "../src/tools/get_daily_briefing";
 import { DRAFT_ITEMS, MEDICAL_FIRST } from "../src/tools/get_contact_guide";
-import { URGENT_FOLLOW_UP } from "../src/tools/record_daily_activity";
+import { URGENT_FOLLOW_UP, URGENT_NOT_RECORDED } from "../src/tools/record_daily_activity";
 import { addClient, callTool, mcpModern, type Seed, seed } from "./helpers";
 
 let s: Seed;
@@ -299,6 +299,34 @@ describe("record_daily_activity（docs/detailed-design.md 4.3）", () => {
 function tokyoWallTime(ms: number): string {
   return new Date(ms + 9 * HOUR).toISOString().slice(0, 16);
 }
+
+describe("英会話は体調を記録しない（docs/detailed-design.md 13章）", () => {
+  const record = (entries: Record<string, unknown>[]) =>
+    callTool<Record<string, unknown>>("/mcp/client", s.clientId, "record_daily_activity", { entries });
+  const levels = async () =>
+    (await env.DB.prepare("SELECT category, condition_level FROM daily_logs WHERE client_id = ?").bind(s.clientId).all()).results;
+  beforeEach(async () => {
+    await env.DB.prepare("UPDATE workspaces SET domain_type = 'english' WHERE id = ?").bind(s.workspaceId).run();
+  });
+
+  it("体調の記録は断り、一緒に送られた学習も保存しない", async () => {
+    const r = await record([
+      { category: "study", summary: "音読", condition_level: "normal" },
+      { category: "condition", summary: "喉の痛み", condition_level: "caution" },
+    ]);
+    expect(r.structuredContent).toMatchObject({ error_code: "VALIDATION_FAILED", fields: ["entries[1].category"] });
+    expect(r.structuredContent.fix_hint).toContain("この業種では体調を記録しません");
+    expect(await levels()).toEqual([]);
+  });
+
+  it("学習に付いた体調レベルは normal にして保存し、urgent なら受診の案内だけ返す", async () => {
+    const caution = await record([{ category: "study", summary: "音読", condition_level: "caution" }]);
+    expect(caution.structuredContent.follow_up).toBeUndefined();
+    const urgent = await record([{ category: "study", summary: "単語", condition_level: "urgent" }]);
+    expect(urgent.structuredContent.follow_up).toBe(URGENT_NOT_RECORDED);
+    expect(await levels()).toEqual(Array(2).fill({ category: "study", condition_level: "normal" }));
+  });
+});
 
 describe("get_contact_guide（docs/detailed-design.md 4.4）", () => {
   type Guide = {

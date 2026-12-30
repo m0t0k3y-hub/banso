@@ -472,7 +472,7 @@ WHERE workspace_id = token.workspace_id
 
 ## **6.3 健康情報（要配慮個人情報）の同意と削除**
 
-体調・ケガ・体重・肌状態などの記録は個人情報保護法の要配慮個人情報に当たり得るため、取得前に本人同意を得て、退会・契約終了後は確実に削除する。
+体調・ケガ・体重・肌状態などの記録は個人情報保護法の要配慮個人情報に当たり得るため、取得前に本人同意を得て、退会・契約終了後は確実に削除する。指導に使わない業種（english）では体調を記録せず、同意文も学習記録向けのものにする（詳細設計8章・13章）。同意の取得・開示・削除の手順は同じ。
 
 * **同意の取得**: 顧客が招待リンクからLINEログインした直後の認可画面で、利用目的（担当事業者による個別指導のため）、記録される情報の種類、担当事業者が記録を閲覧すること、写真は保存しないこと、本システムとAIは医療判断を行わないことを表示し、同意を必須とする。同意しない場合はアカウントを作成しない。  
 * **同意の記録**: `users` に `consented_at`（同意日時）と `consent_version`（同意文の版）を保存する。同意文を改訂した場合、旧版で同意した顧客には次回認可時に再同意を求める。  
@@ -488,10 +488,10 @@ WHERE workspace_id = token.workspace_id
 | 項目 | 内容 |
 | :---- | :---- |
 | `recorded_at` | 出来事の日時（記録した日時ではなく、食事・運動等を行った日時）。 |
-| `category` | 記録の種類。業種ごとに許可値を定義（例: fitness = `meal` / `exercise` / `condition` / `body`、english = `study` / `condition`、beauty_esthetic = `homecare` / `skin` / `condition`）。 |
+| `category` | 記録の種類。業種ごとに許可値を定義（例: fitness = `meal` / `exercise` / `condition` / `body`、english = `study`（体調は記録しない。詳細設計13章）、beauty_esthetic = `homecare` / `skin` / `condition`）。 |
 | `summary` | 顧客側AIが書く要約（UC-05のカルテ要約の元データ）。 |
 | `metrics_json` | 業種別の数値。業種ごとのJSON Schema（例: fitnessは `weight_kg`, `protein_g`, `fat_g`, `carb_g`, `kcal` 等）でサーバーが検証し、不適合は `isError: true` と修正すべき項目名を返してAIに再送させる。 |
-| `condition_level` | 顧客側AIが付ける体調レベル。`normal`（問題なし）／`caution`（軽い不調）／`urgent`（痛み・ケガ・強い肌トラブル等の要対応）。判定基準は業種別SKILLに記述する。 |
+| `condition_level` | 顧客側AIが付ける体調レベル。`normal`（問題なし）／`caution`（軽い不調）／`urgent`（痛み・ケガ・強い肌トラブル等の要対応）。判定基準は業種別SKILLに記述する。体調を記録しない業種（english）では常に `normal`。 |
 
 * **`urgent` 時の連携**: `record_daily_activity` の結果に「`get_contact_guide` を呼び、担当事業者へのLINE連絡を案内すること」という指示を含め、顧客側AIに誘導させる（5.2）。  
 * **事業者側のアラート算出（UC-04）**: `list_clients_status` はD1のルールで以下を算出し、`urgent` → `caution` → 未記録の順に並べる。  

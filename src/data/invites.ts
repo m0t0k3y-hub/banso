@@ -1,6 +1,7 @@
 import type { IdpIdentity, IdpName } from "../auth/idp";
 import { isUniqueViolation, sha256Hex } from "../lib/idempotency";
 import { uuidv7 } from "../lib/ids";
+import type { DomainType } from "../skills";
 import { msToIso, nowIso } from "../lib/time";
 
 /** 招待（docs/basic-design.md 4.4.2）。D1 にはトークンの SHA-256（16進）だけを置く。 */
@@ -55,6 +56,7 @@ export interface OpenInvite {
   display_name: string;
   workspace_id: string;
   workspace_name: string;
+  domain_type: DomainType;
 }
 
 /**
@@ -71,7 +73,7 @@ const OPEN_INVITE = `
 
 export function findOpenInvite(db: D1Database, tokenHash: string): Promise<OpenInvite | null> {
   return db
-    .prepare(`SELECT i.role, i.display_name, i.workspace_id, w.name AS workspace_name ${OPEN_INVITE}`)
+    .prepare(`SELECT i.role, i.display_name, i.workspace_id, w.name AS workspace_name, w.domain_type ${OPEN_INVITE}`)
     .bind(tokenHash, nowIso())
     .first<OpenInvite>();
 }
