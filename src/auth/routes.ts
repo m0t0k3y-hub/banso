@@ -6,7 +6,9 @@ import {
 } from "@cloudflare/workers-oauth-provider";
 import { type Context, Hono } from "hono";
 import { acceptInvite, findOpenInvite, inviteTokenHash } from "../data/invites";
-import { type AuthUser, findUserById, findUserByIdp, recordConsent, toAuthProps } from "../data/users";
+import { deletionScheduledMs } from "../data/deactivate-client";
+import { type AuthUser, findRegistration, findUserById, findUserByIdp, recordConsent, type Registration, toAuthProps } from "../data/users";
+import { addDays, localDate } from "../lib/time";
 import { CONSENT_VERSION } from "./consent";
 import {
   exchangeIdpCode,
@@ -17,7 +19,7 @@ import {
   idpAuthorizeUrl,
   newChallenge,
 } from "./idp";
-import { connectPage, healthConsentPage, invitePage, messagePage, registeredPage } from "./pages";
+import { connectPage, healthConsentPage, invitePage, messagePage, otherShopPage, registeredPage } from "./pages";
 import { authorizationServer, IDP_OF_ROLE, ORIGIN, RESOURCES, roleOfResource, SCOPES_SUPPORTED } from "./server";
 import { beginTransaction, finishTransaction, TransactionError } from "./transaction";
 
@@ -151,7 +153,7 @@ async function inviteCallback(c: C, idp: IdpName, handle: string): Promise<Respo
   const identity = await exchangeIdpCode(c.env, ORIGIN, idp, code, login);
 
   const existing = await findUserByIdp(c.env.DB, idp, identity.sub);
-  if (existing) return alreadyRegisteredPage(existing);
+  if (existing) return alreadyRegisteredPage(c.env.DB, existing, login.tokenHash);
   if (idp === "line") {
     return askConsent(c.env, { type: "invite", tokenHash: login.tokenHash, identity });
   }
@@ -165,7 +167,7 @@ async function register(env: Env, idp: IdpName, tokenHash: string, identity: Idp
   if (result === "already_registered") {
     const existing = await findUserByIdp(env.DB, idp, identity.sub);
     if (!existing) throw new Error("idp_sub conflict without a matching user");
-    return alreadyRegisteredPage(existing);
+    return alreadyRegisteredPage(env.DB, existing, tokenHash);
   }
   return registeredPage(idp === "line" ? RESOURCES.client : RESOURCES.provider, new Headers());
 }
@@ -253,13 +255,34 @@ function inactivePage(user: AuthUser, headers = new Headers()): Response {
     : messagePage("このアカウントは使えません", "お店のオーナーにお問い合わせください。", { status: 403, headers });
 }
 
-function alreadyRegisteredPage(user: AuthUser): Response {
+async function alreadyRegisteredPage(db: D1Database, user: AuthUser, tokenHash: string): Promise<Response> {
+  const invite = await findOpenInvite(db, tokenHash);
+  if (!invite) return inviteUnavailablePage();
+  if (invite.workspace_id !== user.workspace_id) {
+    const registration = await findRegistration(db, user.id);
+    if (!registration) throw new TransactionError();
+    logAuth("invite", "registered_elsewhere");
+    return otherShopPage(IDP_OF_ROLE[user.role], {
+      invitedTo: invite.workspace_name,
+      registeredAt: registration.workspace_name,
+      active: user.status === "active",
+      availableFrom: availableFrom(user, registration),
+    });
+  }
   if (user.status !== "active") return inactivePage(user);
   return messagePage(
     "すでに登録されています",
     `このアカウントは登録済みです。AIアプリに次のURLを追加して接続してください: ${RESOURCES[user.role]}`,
     { status: 409 },
   );
+}
+
+/** 退会・契約終了した顧客の登録が消えて、同じアカウントを使えるようになる日。削除は1時間ごとなので翌日とする。事業者の登録は消えない */
+function availableFrom(user: AuthUser, registration: Registration): string | null {
+  if (user.role !== "client" || user.status === "active" || !registration.deactivated_at) return null;
+  const deletedOn = localDate(deletionScheduledMs(Date.parse(registration.deactivated_at)), registration.timezone);
+  const [year, month, day] = addDays(deletedOn, 1).split("-").map(Number);
+  return `${year}年${month}月${day}日`;
 }
 
 function inviteUnavailablePage(): Response {

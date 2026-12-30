@@ -85,6 +85,27 @@ export function invitePage(invite: { role: AuthProps["role"]; display_name: stri
   );
 }
 
+/**
+ * 招待とは別の店に登録済みのとき（docs/detailed-design.md 8章）。登録済みの店の名前は、本人のこの画面にだけ出す。
+ * availableFrom は、退会・契約終了した登録が消えて使えるようになる日。分からなければ null
+ */
+export function otherShopPage(
+  idp: IdpName,
+  view: { invitedTo: string; registeredAt: string; active: boolean; availableFrom: string | null },
+) {
+  const label = idpLabel(idp);
+  const reason = view.active
+    ? html`<p>この${label}アカウントは「${view.registeredAt}」に登録済みです。1つのアカウントで登録できるお店は1つだけです。</p>`
+    : html`<p>この${label}アカウントには「${view.registeredAt}」の登録が残っているため、まだ使えません。</p>`;
+  const wait = view.availableFrom ? html`<p>${view.availableFrom}以降は、このアカウントでも登録できます。</p>` : html``;
+  const help = idp === "line" ? html`<p>別のアカウントを用意できないときは、招待したお店に相談してください。</p>` : html``;
+  return page(
+    view.active ? "別のお店に登録されています" : "以前のお店の登録が残っています",
+    html`${reason}${wait}<p>「${view.invitedTo}」に登録するには、招待リンクをもう一度開き、別の${label}アカウントでログインしてください。</p>${help}`,
+    { status: 409 },
+  );
+}
+
 export function healthConsentPage(handle: string, revised: boolean, headers: Headers) {
   const items = CONSENT_ITEMS.map((item) => html`<dt>${item.title}</dt><dd>${item.text}</dd>`);
   const note = revised ? "内容が新しくなりました。続けて使うには、あらためて同意が必要です。" : "登録には、次の内容への同意が必要です。";
