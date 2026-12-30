@@ -38,6 +38,7 @@
 - 伝言の確認（詳細設計16章）: 確認済み（`confirmed_at` あり）の伝言は顧客に表示しないが、期間中はAIに `confirmed_notes` で渡す。
 - `src/data/guidance-policies.ts`: お店の指導方針の型（詳細設計15章）。顧客に使う型は必ず `effectivePolicy`（選んだ型、なければ標準）で決める。
 - `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
+- `src/ops/demo-data.ts`: 試用のためのダミー顧客（`demo:seed` / `demo:clear`）。`metrics` / `attributes` のスキーマや顧客まわりのテーブルを変えたら、ここも合わせる（テストで検査）。
 - `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
 - `src/cron.ts`: 1時間ごとの掃除と、退会30日後の物理削除。`users` を参照する列を足すときは、削除の順番（CASCADE か、先に消すか）もここで決める。
 - `src/lib/monitor.ts` / `src/alerts.ts`: 監視と運営者へのメール通知。件数を D1 の `ops_counters` に1時間単位で数え、Cron が条件を超えたものだけ送る。メールと件数には、利用者や店を表す情報を入れない。

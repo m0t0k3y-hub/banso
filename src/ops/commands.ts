@@ -4,6 +4,8 @@ import { DELETION_GRACE_MS, deletionScheduledMs } from "../data/deactivate-clien
 import { createInviteStatement } from "../data/invites";
 import { createWorkspaceStatement, newWorkspaceSchema, workspaceFields } from "../data/workspaces";
 import { msToIso } from "../lib/time";
+import type { DomainType } from "../skills";
+import { buildDemoRows, countDemoClients, deleteDemoStatement, insertDemoStatements, MAX_DEMO_CLIENTS } from "./demo-data";
 
 /**
  * 運営者CLIの操作（docs/detailed-design.md 9章）。Node での起動・対話は scripts/ops.mjs が受け持つ。
@@ -260,6 +262,68 @@ export const commands: Record<string, Command> = {
           ]);
           if (restored!.meta.changes === 0) throw new OpsError("元に戻せませんでした。状態を確かめてください。");
           return "元に戻しました。顧客は、AIアプリからもう一度接続（ログイン）する必要があります。";
+        },
+      };
+    },
+  },
+
+  "demo:seed": {
+    summary: "試用のためのダミー顧客を、30日分の架空の記録つきで登録する",
+    target: "workspace-id",
+    options: { count: `人数（1〜${MAX_DEMO_CLIENTS}、既定30）` },
+    async prepare({ env, nowMs }, id, o) {
+      const ws = await findWorkspace(env.DB, id);
+      const { count } = parse(z.object({ count: z.coerce.number().int().min(1).max(MAX_DEMO_CLIENTS).default(30) }), { count: o.count });
+      const existing = await countDemoClients(env.DB, id);
+      if (existing > 0) throw new OpsError(`ダミー顧客がすでに${existing}人います。作り直すときは、先に demo:clear で消してください。`);
+      const { results: providers } = await env.DB.prepare(
+        "SELECT id, display_name FROM users WHERE workspace_id = ? AND role = 'provider' AND status = 'active' ORDER BY id",
+      )
+        .bind(id)
+        .all<{ id: string; display_name: string }>();
+      if (providers.length === 0) throw new OpsError("担当にできる事業者がいません。先にオーナーの招待を受諾してください。");
+      const real = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE workspace_id = ? AND role = 'client' AND status = 'active'")
+        .bind(id)
+        .first<{ n: number }>();
+      const rows = buildDemoRows({
+        workspaceId: id,
+        domainType: ws.domain_type as DomainType,
+        timezone: ws.timezone,
+        inactivityAlertDays: Number(ws.inactivity_alert_days),
+        providerIds: providers.map((p) => p.id),
+        count,
+        nowMs,
+      });
+      return {
+        preview: lines(`${ws.name} にダミー顧客を登録します。いまいる顧客と同じ一覧に並びます。`, {
+          公開URLの設定: env.PUBLIC_ORIGIN,
+          業種: ws.domain_type,
+          いまの顧客: `${real!.n}人（変更しません）`,
+          ダミー顧客: `${count}人`,
+          記録: `${rows.daily_logs.length}件`,
+          担当: providers.map((p) => p.display_name).join("、"),
+        }),
+        async execute() {
+          await env.DB.batch(insertDemoStatements(env.DB, rows));
+          return `ダミー顧客を${count}人登録しました。消すときは demo:clear を使ってください。`;
+        },
+      };
+    },
+  },
+
+  "demo:clear": {
+    summary: "demo:seed で登録したダミー顧客を、記録ごとすべて消す（元に戻せない）",
+    target: "workspace-id",
+    options: {},
+    async prepare({ env }, id) {
+      const ws = await findWorkspace(env.DB, id);
+      const count = await countDemoClients(env.DB, id);
+      if (count === 0) return { output: "ダミー顧客はいません。" };
+      return {
+        preview: `${ws.name} のダミー顧客${count}人と、その記録・目標・伝言をすべて消します。ほかの顧客は消しません。`,
+        async execute() {
+          await deleteDemoStatement(env.DB, id).run();
+          return `ダミー顧客を${count}人消しました。`;
         },
       };
     },
