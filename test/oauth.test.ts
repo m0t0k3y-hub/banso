@@ -274,6 +274,7 @@ describe("認可（登録済みの利用者）", () => {
 
     const first = await comeBack(browser, await approveConnection(browser, app, "client"), idp);
     expect(first).toMatchObject({ status: 200, location: null });
+    expect(first.body).toContain("「テストジム」に登録しています");
     const denied = await browser.send("/consent", { form: { handle: handleIn(first.body), decision: "deny" } });
     expect(new URL(denied.location!).searchParams.get("error")).toBe("access_denied");
     expect(await consentVersion()).toBe("v1");
@@ -402,10 +403,12 @@ describe("招待の受諾", () => {
 
     const consent = await login(browser, token, mockIdp(sub));
     expect(consent.body).toContain("健康情報の取り扱い");
+    expect(consent.body).toContain("「テストジム」への登録");
     expect(await userBySub(sub)).toBeNull();
 
     const done = await browser.send("/consent", { form: { handle: handleIn(consent.body), decision: "approve" } });
     expect(done.status).toBe(200);
+    expect(done.body).toContain("「テストジム」への登録が完了しました");
     expect(done.body).toContain(`${ORIGIN}/mcp/client`);
 
     const user = (await userBySub(sub))!;
@@ -428,6 +431,16 @@ describe("招待の受諾", () => {
     ).toEqual({ version: 1, attributes_json: "{}", changed_by: s.ownerId });
     expect((await inviteRow(token)).used_by).toBe(user.id);
     expect((await browser.send(`/invite/${token}`)).status).toBe(410);
+  });
+
+  it("ログインのあいだに招待が使えなくなったら、同意を求めない", async () => {
+    const token = await invite("client");
+    const browser = new Browser();
+    const res = await browser.send(`/invite/${token}`, { form: {} });
+    await env.DB.prepare("UPDATE workspaces SET status = 'suspended' WHERE id = ?").bind(s.workspaceId).run();
+    const back = await comeBack(browser, new URL(res.location!), mockIdp(`line-late-${token}`));
+    expect(back.status).toBe(410);
+    expect(back.body).not.toContain("健康情報の取り扱い");
   });
 
   it("同意しなければアカウントを作らず、招待も残る", async () => {

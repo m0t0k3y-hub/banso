@@ -14,6 +14,7 @@ import { STAMP_COLUMNS, STAMP_JOIN } from "./stamps";
  */
 
 export interface ProviderContext {
+  workspaceName: string;
   timezone: string;
   domainType: DomainType;
   inactivityAlertDays: number;
@@ -23,14 +24,19 @@ export interface ProviderContext {
 export async function loadProviderContext(db: D1Database, props: ProviderProps): Promise<ProviderContext | null> {
   const row = await db
     .prepare(
-      `SELECT w.timezone, w.domain_type, w.inactivity_alert_days
+      `SELECT w.name, w.timezone, w.domain_type, w.inactivity_alert_days
          FROM users u JOIN workspaces w ON w.id = u.workspace_id
         WHERE u.id = ? AND u.workspace_id = ? AND u.role = 'provider' AND u.status = 'active' AND w.status = 'active'`,
     )
     .bind(props.user_id, props.workspace_id)
-    .first<{ timezone: string; domain_type: string; inactivity_alert_days: number }>();
+    .first<{ name: string; timezone: string; domain_type: string; inactivity_alert_days: number }>();
   if (!row || !isDomainType(row.domain_type)) return null;
-  return { timezone: row.timezone, domainType: row.domain_type, inactivityAlertDays: row.inactivity_alert_days };
+  return {
+    workspaceName: row.name,
+    timezone: row.timezone,
+    domainType: row.domain_type,
+    inactivityAlertDays: row.inactivity_alert_days,
+  };
 }
 
 /**
