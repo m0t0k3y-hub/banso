@@ -488,6 +488,40 @@ describe("招待の受諾", () => {
     expect((await inviteRow(token)).used_at).toBeNull();
   });
 
+  it("別の店に登録済みなら、その店の名前を本人に見せて別のアカウントを案内し、招待は残す", async () => {
+    const other = await seed();
+    await env.DB.prepare("UPDATE workspaces SET name = '<b>別のジム</b>' WHERE id = ?").bind(other.workspaceId).run();
+    const cases = [
+      { role: "client", sub: `line-${other.clientId}`, label: "LINE" },
+      { role: "staff", sub: `google-${other.ownerId}`, label: "Google" },
+    ] as const;
+    for (const { role, sub, label } of cases) {
+      const token = await invite(role);
+      const res = await login(new Browser(), token, mockIdp(sub));
+      expect(res.status).toBe(409);
+      expect(res.body).toContain("別のお店に登録されています");
+      expect(res.body).toContain("別のジム");
+      expect(res.body).not.toContain("<b>別のジム");
+      expect(res.body).toContain(`別の${label}アカウント`);
+      expect(res.body.includes("招待したお店に相談")).toBe(role === "client");
+      expect((await inviteRow(token)).used_at).toBeNull();
+      expect((await new Browser().send(`/invite/${token}`)).status).toBe(200);
+    }
+  });
+
+  it("別の店を退会して30日以内なら、使えるようになる日を案内する", async () => {
+    const other = await seed();
+    await env.DB.prepare("UPDATE users SET status = 'deactivated', deactivated_at = '2026-12-01T16:00:00Z' WHERE id = ?").bind(other.clientId).run();
+    const token = await invite("client");
+    const res = await login(new Browser(), token, mockIdp(`line-${other.clientId}`));
+    expect(res.status).toBe(409);
+    expect(res.body).toContain("以前のお店の登録が残っています");
+    // 日本時間 12月2日の30日後（1月1日）に消えるので、その翌日
+    expect(res.body).toContain("2027年1月2日以降");
+    expect(res.body).not.toContain("契約が終了しています");
+    expect((await inviteRow(token)).used_at).toBeNull();
+  });
+
   it("他のサイトからの送信と、別のブラウザでの同意は受け付けない", async () => {
     const token = await invite("client");
     const forged = await new Browser().send(`/invite/${token}`, { form: {}, headers: { Origin: "https://evil.example" } });

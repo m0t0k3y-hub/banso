@@ -53,6 +53,7 @@ export async function createInviteStatement(
 export interface OpenInvite {
   role: "client" | "provider";
   display_name: string;
+  workspace_id: string;
   workspace_name: string;
 }
 
@@ -70,7 +71,7 @@ const OPEN_INVITE = `
 
 export function findOpenInvite(db: D1Database, tokenHash: string): Promise<OpenInvite | null> {
   return db
-    .prepare(`SELECT i.role, i.display_name, w.name AS workspace_name ${OPEN_INVITE}`)
+    .prepare(`SELECT i.role, i.display_name, i.workspace_id, w.name AS workspace_name ${OPEN_INVITE}`)
     .bind(tokenHash, nowIso())
     .first<OpenInvite>();
 }

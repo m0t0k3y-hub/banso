@@ -22,6 +22,23 @@ export function findUserByIdp(db: D1Database, idp: IdpName, sub: string): Promis
   return db.prepare(`SELECT ${COLUMNS} FROM users WHERE idp = ? AND idp_sub = ?`).bind(idp, sub).first<AuthUser>();
 }
 
+export interface Registration {
+  workspace_name: string;
+  timezone: string;
+  deactivated_at: string | null;
+}
+
+/** 登録先の店。店の名前は、ログインした本人にだけ見せる */
+export function findRegistration(db: D1Database, userId: string): Promise<Registration | null> {
+  return db
+    .prepare(
+      `SELECT w.name AS workspace_name, w.timezone, u.deactivated_at
+         FROM users u JOIN workspaces w ON w.id = u.workspace_id WHERE u.id = ?`,
+    )
+    .bind(userId)
+    .first<Registration>();
+}
+
 export function toAuthProps(user: AuthUser): AuthProps {
   const props = parseAuthProps({
     user_id: user.id,
