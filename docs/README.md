@@ -11,3 +11,4 @@
 
 * `expert-review.md`: 専門家に渡す確認資料
 * `long-term-plan.md`: 長期プランのたたき台（検討中）
+* `long-term-plan-design.md`: 長期プランの詳細設計の案（1段階目・未実装）
