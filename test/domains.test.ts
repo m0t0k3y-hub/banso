@@ -8,7 +8,7 @@ import { domainSkills } from "../src/skills";
 describe("業種別 metrics スキーマ（docs/detailed-design.md 4.3）", () => {
   it("業種ごとのカテゴリ", () => {
     expect(categoriesOf("fitness").sort()).toEqual(["body", "condition", "exercise", "meal"]);
-    expect(categoriesOf("english").sort()).toEqual(["condition", "study"]);
+    expect(categoriesOf("english")).toEqual(["study"]);
     expect(categoriesOf("beauty_esthetic").sort()).toEqual(["condition", "homecare", "skin"]);
   });
 

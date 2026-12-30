@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONSENT_VERSION } from "../src/auth/consent";
+import { consentOf } from "../src/auth/consent";
 import { revokeUserGrants } from "../src/auth/revoke";
 import { authorizationServer } from "../src/auth/server";
 import { inviteTokenHash } from "../src/data/invites";
@@ -70,6 +70,8 @@ function mockIdp(sub: string, overrides: Claims = {}) {
 
 const handleIn = (body: string) => /name="handle" value="([^"]+)"/.exec(body)![1]!;
 
+/** seed() の店は fitness */
+const CONSENT_VERSION = consentOf("fitness").version;
 let s: Seed;
 beforeEach(async () => {
   s = await seed();
@@ -431,6 +433,20 @@ describe("招待の受諾", () => {
     ).toEqual({ version: 1, attributes_json: "{}", changed_by: s.ownerId });
     expect((await inviteRow(token)).used_by).toBe(user.id);
     expect((await browser.send(`/invite/${token}`)).status).toBe(410);
+  });
+
+  it("英会話の店では、学習記録の同意文を出し、その版を記録する", async () => {
+    await env.DB.prepare("UPDATE workspaces SET domain_type = 'english' WHERE id = ?").bind(s.workspaceId).run();
+    const token = await invite("client");
+    const sub = `line-english-${token}`;
+    const browser = new Browser();
+    expect((await browser.send(`/invite/${token}`)).body).toContain("学習記録の取り扱いについて");
+    const consent = await login(browser, token, mockIdp(sub));
+    expect(consent.body).toContain("学習記録の取り扱いについて");
+    expect(consent.body).not.toContain("肌の状態");
+    await browser.send("/consent", { form: { handle: handleIn(consent.body), decision: "approve" } });
+    expect((await userBySub(sub))!.consent_version).toBe(consentOf("english").version);
+    expect(consentOf("english").version).not.toBe(CONSENT_VERSION);
   });
 
   it("ログインのあいだに招待が使えなくなったら、同意を求めない", async () => {

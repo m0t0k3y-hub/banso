@@ -27,6 +27,7 @@
 | 1.19 | 2026-12-29 | 決定34（試用のためのダミー顧客）を反映（9章）。 |
 | 1.20 | 2026-12-30 | 決定35（別の店に登録済みのアカウントへの案内）を反映（8章）。 |
 | 1.21 | 2026-12-30 | 決定36（どの店の手続きかを示す）を反映（4.7・4.11・8章）。 |
+| 1.22 | 2026-12-30 | 決定37（英会話では体調を記録しない）を反映（4.3・8章・9章・13章）。 |
 
 ## **本書の位置づけ**
 
@@ -312,7 +313,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | `entries[].category` | string | ○ | 業種ごとの許可値（下表）。 |
 | `entries[].summary` | string（1〜1,000文字） | ○ | 顧客側AIが書く要約。 |
 | `entries[].metrics` | object | — | カテゴリごとのJSON Schema（下表）。項目はすべて任意。定義外の項目は拒否（`additionalProperties: false`）。 |
-| `entries[].condition_level` | `normal` / `caution` / `urgent` | ○ | 体調レベル（基本設計6.4）。その記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない（決定27）。詳しい基準は業種層SKILLに書く。 |
+| `entries[].condition_level` | `normal` / `caution` / `urgent` | ○ | 体調レベル（基本設計6.4）。その記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない（決定27）。詳しい基準は業種層SKILLに書く。体調を記録しない業種（english、13章）では、送られた値によらず `normal` で保存する。 |
 | `idempotency_key` | string（UUID） | — | 基本設計4.3.4。 |
 
 **業種別 metrics（★＝1日で合計する項目。`today_totals` の対象）**
@@ -322,7 +323,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | fitness | `meal` | `meal_type`（`breakfast`/`lunch`/`dinner`/`snack`）、`menu`（string[]・各100字・最大20件）、★`kcal`（0〜5000）、★`protein_g`・★`fat_g`・★`carb_g`（各0〜500） |
 | fitness | `exercise` | `exercises`（配列・最大30件：`name` string必須、`sets` 1〜50、`reps` 1〜1000、`weight_kg` 0〜500、`duration_min` 0〜600）、★`duration_min`（0〜600） |
 | fitness | `body` | `weight_kg`（20〜300）、`body_fat_pct`（1〜70） |
-| fitness / english / beauty_esthetic | `condition` | `body_parts`（string[]・最大10件）、`pain_level`（0〜10の整数）、`symptoms`（string[]・最大10件） |
+| fitness / beauty_esthetic | `condition` | `body_parts`（string[]・最大10件）、`pain_level`（0〜10の整数）、`symptoms`（string[]・最大10件） |
 | english | `study` | ★`study_min`（0〜600）、`activity`（`vocabulary`/`grammar`/`listening`/`speaking`/`reading`/`writing`/`shadowing`/`other`）、★`words_learned`（0〜1000） |
 | beauty_esthetic | `homecare` | `steps`（string[]・最大20件）、`products`（string[]・最大20件） |
 | beauty_esthetic | `skin` | `moisture_self`（1〜5の整数）、`concerns`（string[]・最大10件） |
@@ -340,7 +341,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 }
 ```
 
-* `follow_up` は `urgent` を含む場合のみ付ける。
+* `follow_up` は `urgent` を含む場合のみ付ける。体調を記録しない業種では、体調レベルを保存していないことと、受診の案内だけを返す。
 
 ## **4.4 get_contact_guide（顧客・決定10）**
 
@@ -529,13 +530,13 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 
 | 項目 | 規則 |
 | :---- | :---- |
-| **同意文** | `src/auth/consent.ts` に版（`CONSENT_VERSION`）とともに置く。現在の文面は下書き（`draft-1`）で、公開前に専門家の確認を受けて確定する。文面を変えたら版も変える。 |
+| **同意文** | `src/auth/consent.ts` に版（`version`）とともに業種ごとに置く。体調を記録する業種（fitness / beauty_esthetic）は「健康情報の取り扱いについて」、しない業種（english）は「学習記録の取り扱いについて」（決定37）。再同意は、その店の業種の同意文の版が変わったときに求める。現在の文面は下書き（`draft-1` / `study-draft-1`）で、公開前に専門家の確認を受けて確定する。文面を変えたら版も変える。 |
 | **トークンの期限** | アクセストークンは1時間、認可は30日で切れ、再ログインが必要になる。使い続けても延長しない（同意文の改訂後、遅くとも30日以内に再同意を求めるため）。 |
 | **トークンの更新** | 更新のたびにD1の現在の利用者から `props` を作り直す。無効化済みの利用者は更新できない（`invalid_grant`）。 |
 | **招待を受諾できる条件** | 未使用・期限内で、ワークスペースが `active`、顧客の招待なら担当事業者が `active` であること。招待リンクは開いただけでは使用済みにならない。 |
 | **登録済みのLINE / Googleアカウント** | 新しい招待は使えない。退会・契約終了から物理削除まで（30日間）も同じ。1つのアカウントで登録できる店は1つだけ（フェーズ1の制限）。 |
 | **別の店に登録済みのとき（決定35）** | 招待の店と登録済みの店が違えば、登録済みの店の名前を示し、招待リンクを開き直して別のアカウントでログインするよう案内する。顧客が退会・契約終了して30日以内なら、使えるようになる日（物理削除の予定日の翌日）も示す。登録済みの店の名前はログインした本人の画面にだけ出し、招待した店には知らせない。招待は使用済みにしない。 |
-| **店の名前の表示（決定36）** | 招待・健康情報の同意・登録完了の各画面に、登録する店の名前を出す。改訂後の再同意では、登録済みの店の名前を出す。同意文の外に出すので、`CONSENT_VERSION` は変えない。ログインのあいだに招待が使えなくなったら、同意は求めない。 |
+| **店の名前の表示（決定36）** | 招待・記録の取り扱いの同意・登録完了の各画面に、登録する店の名前を出す。改訂後の再同意では、登録済みの店の名前を出す。同意文の外に出すので、同意文の版は変えない。ログインのあいだに招待が使えなくなったら、同意は求めない。 |
 | **停止中のワークスペース** | 顧客も事業者もログインはできる。使えるツールは、顧客側は4.1のとおり。事業者側はどのツールも使えない（4.1）。 |
 
 # **9. 運営者CLI（決定20）**
@@ -551,7 +552,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | `owner:invite` | オーナーの招待を発行し直す。 |
 | `staff:deactivate` | スタッフを無効にし、KVのグラント・トークンを失効させる。有効な担当顧客が残っていれば拒否する。退会済みの顧客だけなら無効にできる。オーナーは無効にできない（交代の手順は必要になったときに決める）。 |
 | `client:restore` | 退会・契約終了から30日以内の顧客を戻す。元の担当が無効なら、同じ店の有効な事業者の指定を必須とする。 |
-| `demo:seed` | 試用のためのダミー顧客を登録する（既定30人、100人まで）。店の業種に合わせた目標・直近30日の記録・伝言・事業者メモを付け、店の有効な事業者に順番に割り振る。要対応・注意・未記録・登録直後の人を混ぜる。すでにダミー顧客がいれば拒否する。 |
+| `demo:seed` | 試用のためのダミー顧客を登録する（既定30人、100人まで）。店の業種に合わせた目標・直近30日の記録・伝言・事業者メモを付け、店の有効な事業者に順番に割り振る。要対応・注意・未記録・登録直後の人を混ぜる（体調を記録しない業種では、要対応・注意の代わりに順調な人にする）。すでにダミー顧客がいれば拒否する。 |
 | `demo:clear` | その店のダミー顧客だけを、30日を待たずに物理削除する。 |
 
 ダミー顧客は `users.idp_sub` を `demo-` で始めて見分ける。LINEの利用者IDとは重ならないため、顧客としてログインすることはできず、`demo:clear` が本物の顧客を消すこともない。
@@ -606,6 +607,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 * **構成**: 役割 → 記録の付け方 → 会話の進め方 → `condition_level` の判定基準 → してはいけないこと。
 * **記録の付け方**: 項目名は業種別スキーマ（`schemas/`）と一致させる。リポジトリのテストで、カテゴリごとの全項目が書かれていること、挙げた目標・属性の名前が実在することを検査する。本人が言っていない数値は推測で入れない。
 * **判定基準**: `normal` / `caution` / `urgent` を業種ごとの具体例で示す。その記録の内容だけで判定し（決定27）、その内容の中で迷ったら重いほうを選ぶ。
+* **体調を記録しない業種（決定37）**: english は指導に体調を使わないので、記録しない。`condition` のカテゴリは受け付けず、体調レベルは常に `normal`。判定基準の代わりに「体調の話が出たとき」を書き、記録はせずに安全ルールの案内（受診・119番）だけをする。`summary` は自由記述なので、体調を書かないことはSKILLで指示する（サーバーでは検出できない）。
 
 業種ごとに確定した判断:
 
@@ -714,3 +716,4 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | 34 | 2026-12-29 | 試用のためのダミー顧客 | 顧客が多い状態を試せるように、運営者CLIでまとめて登録・削除できるようにする。氏名と記録は架空のものを使う。詳細は9章。 |
 | 35 | 2026-12-30 | 別の店に登録済みのアカウントへの案内 | 1つのLINE / Googleアカウントで登録できる店は1つだけとし（フェーズ1の制限）、別の店の招待を開いた人には、登録済みの店の名前と別のアカウントが要ることを画面で伝える。詳細は8章。 |
 | 36 | 2026-12-30 | どの店の手続きかを示す | 試験環境で、つながっている店を取り違えて別の店の招待を作ったため追加。同意・登録完了の画面と、`create_invite`・`list_clients_status` の結果に店の名前を出す。 |
+| 37 | 2026-12-30 | 英会話では体調を記録しない | 指導に使わない健康情報は集めない。english は `condition` を受け付けず体調レベルを常に `normal` とし、同意文も学習記録向けに分ける。強い痛みなどの話が出たときの受診の案内は残す。詳細は13章・8章。 |

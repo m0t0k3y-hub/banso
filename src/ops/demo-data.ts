@@ -1,4 +1,4 @@
-import { CONSENT_VERSION } from "../auth/consent";
+import { consentOf } from "../auth/consent";
 import type { ConditionLevel } from "../domains";
 import { uuidv7 } from "../lib/ids";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
@@ -159,15 +159,9 @@ const CONTENT: Record<DomainType, DomainContent> = {
       { attributes: { target_cefr: "B2", target_daily_study_min: 45, weaknesses: ["会議での発言", "冠詞"] }, plan: "英語の会議で自分の意見を言えるようにする。毎週1つのテーマで意見を1分話し、録音して見直す。", revised: { weaknesses: ["会議での発言", "数字の聞き取り"] } },
       { attributes: { target_cefr: "A2", target_daily_study_min: 20, weaknesses: ["発音", "基本の文法"] }, plan: "学び直し。中学の文法をひと通り復習し、短い文を声に出して言えるようにする。", revised: { target_cefr: "B1" } },
     ],
-    urgent: [
-      { category: "condition", summary: "レッスン前から強い頭痛とめまいがあり、立っているのもつらい。今日は休むとのこと。", metrics: { symptoms: ["強い頭痛", "めまい"], pain_level: 8 }, level: "urgent", hour: 18 },
-      { category: "condition", summary: "昨夜から高熱があり、息苦しさもある。レッスンの予定を変えたいとのこと。", metrics: { symptoms: ["高熱", "息苦しさ"] }, level: "urgent", hour: 9 },
-    ],
-    caution: [
-      { category: "condition", summary: "のどが痛く声が出しにくいので、音読はせずリスニングだけにした。", metrics: { symptoms: ["のどの痛み"] }, level: "caution", hour: 20 },
-      { category: "condition", summary: "残業続きで疲れていて、集中が続かない。今週は学習時間を減らしたいとのこと。", metrics: { symptoms: ["疲れ"] }, level: "caution", hour: 22 },
-      { category: "condition", summary: "目の疲れと軽い頭痛がある。画面を見る学習を短めにした。", metrics: { body_parts: ["目"], pain_level: 2, symptoms: ["目の疲れ"] }, level: "caution", hour: 21.5 },
-    ],
+    // 体調は記録しない（docs/detailed-design.md 13章）
+    urgent: [],
+    caution: [],
     providerNotes: [
       "間違いを気にして黙りがち。まず伝わったことをほめてから直す。",
       "通勤時間が長いので、耳だけでできる課題が続きやすい。",
@@ -306,7 +300,9 @@ export function buildDemoRows(input: DemoInput): DemoRows {
 function addDemoClient(rows: DemoRows, input: DemoInput, i: number): void {
   const { workspaceId, timezone, nowMs } = input;
   const content = CONTENT[input.domainType];
-  const scenario = demoScenario(i);
+  // 体調を記録しない業種では、不調の人の代わりに順調な人を作る
+  const planned = demoScenario(i);
+  const scenario = (planned === "urgent" || planned === "caution") && content[planned].length === 0 ? "steady" : planned;
   const r = random(i + 1);
   const today = localDate(nowMs, timezone);
   const timeOf = (daysAgo: number, hour: number) => startOfLocalDayMs(addDays(today, -daysAgo), timezone) + hour * HOUR;
@@ -330,7 +326,7 @@ function addDemoClient(rows: DemoRows, input: DemoInput, i: number): void {
     display_name: demoName(i),
     idp_display_name: "ダミー",
     consented_at: registered,
-    consent_version: CONSENT_VERSION,
+    consent_version: consentOf(input.domainType).version,
     created_at: registered,
     updated_at: registered,
   });
@@ -385,7 +381,7 @@ function addDemoClient(rows: DemoRows, input: DemoInput, i: number): void {
   }
   if (scenario === "urgent" || scenario === "caution") addLog(1 + (i % 2), at(content[scenario], Math.floor(i / 5)));
   // 一覧のアラートには出ない、治まった過去の不調
-  if (scenario === "steady" && i % 4 === 0) addLog(14, at(content.caution, i / 4));
+  if (scenario === "steady" && i % 4 === 0 && content.caution.length > 0) addLog(14, at(content.caution, i / 4));
 
   const addMessage = (kind: "direct_note" | "ai_guidance", body: string, stamp: string | null, confirmed: boolean) => {
     const ms = nowMs - 20 * HOUR;

@@ -46,6 +46,8 @@ describe("ダミー顧客の内容", () => {
       expect(validateEntryMetrics(domainType, log.category as string, JSON.parse(log.metrics_json as string), "log")).toEqual([]);
       expect(Date.parse(log.recorded_at as string)).toBeLessThanOrEqual(nowMs);
     }
+    // 体調を記録しない業種には、不調の記録を作らない
+    if (domainType === "english") expect(new Set(rows.daily_logs.map((l) => l.condition_level))).toEqual(new Set(["normal"]));
     for (const p of rows.programs) expect(validateAttributes(domainType, JSON.parse(p.attributes_json as string))).toEqual([]);
     for (const m of rows.timed_messages) if (m.stamp !== null) expect(isCommonStamp(m.stamp as string)).toBe(true);
     const created = new Map(rows.users.map((u) => [u.id, u.created_at as string]));

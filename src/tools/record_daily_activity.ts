@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ClientProps } from "../auth/props";
 import { loadClientContext, metricsBetween } from "../data/client-data";
-import { categoriesOf, sumDailyTotals, validateEntryMetrics } from "../domains";
+import { categoriesOf, sumDailyTotals, tracksCondition, validateEntryMetrics } from "../domains";
 import { uuidv7 } from "../lib/ids";
 import {
   findStoredResult,
@@ -26,6 +26,12 @@ const MAX_PAST_MS = 30 * 24 * 60 * 60 * 1000;
 export const URGENT_FOLLOW_UP =
   "urgent の記録があります。get_contact_guide を呼び、担当事業者への連絡を案内してください。医療が必要と思われる場合は受診を先に勧めてください。";
 
+/** 体調を記録しない業種で urgent が届いたとき。記録はしないが、受診の案内は落とさない */
+export const URGENT_NOT_RECORDED =
+  "この業種では体調を記録しないため、体調レベルは保存していません。本人に強い痛みなどがあり医療が必要と思われる場合は、受診を先に勧め、緊急時は119番通報を促してください。";
+
+const NO_CONDITION_HINT = "この業種では体調を記録しません。体調の記録を除き、ほかの記録だけを送ってください。";
+
 const entrySchema = z.object({
   recorded_at: z
     .string()
@@ -36,7 +42,7 @@ const entrySchema = z.object({
   category: z
     .string()
     .describe(
-      "記録の種類。fitness: meal / exercise / body / condition、english: study / condition、beauty_esthetic: homecare / skin / condition",
+      "記録の種類。fitness: meal / exercise / body / condition、english: study（体調は記録しない）、beauty_esthetic: homecare / skin / condition",
     ),
   summary: z.string().min(1).max(1000).describe("会話の要約。担当事業者がカルテとして読む。"),
   metrics: z
@@ -45,7 +51,7 @@ const entrySchema = z.object({
     .describe("カテゴリごとの数値・項目。項目はすべて任意で、定義外の項目は拒否される（業種層SKILLを参照）。"),
   condition_level: z
     .enum(["normal", "caution", "urgent"])
-    .describe("体調レベル。normal=問題なし、caution=軽い痛みや不調、urgent=強い痛み・腫れ・ケガなど要対応。この記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない。詳しい基準は業種層SKILLに従い、その内容の中で迷ったら重いほうを選ぶ。"),
+    .describe("体調レベル。normal=問題なし、caution=軽い痛みや不調、urgent=強い痛み・腫れ・ケガなど要対応。この記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない。詳しい基準は業種層SKILLに従い、その内容の中で迷ったら重いほうを選ぶ。体調を記録しない業種（english）では常に normal。"),
 });
 
 /** 厳密な引数スキーマ。SDK には advertisedInputSchema で広げて渡し、ツールの中でこれで検証する。 */
@@ -104,6 +110,7 @@ export async function recordDailyActivity(
   const stored = await findStoredResult<Output>(db, key, props.user_id, nowMs);
   if (stored) return toolOk(stored, savedMessage(stored));
 
+  const recordsCondition = tracksCondition(ctx.domainType);
   // すべての記録を検証してから保存する（1件でも不適合なら0件）
   const issues: SchemaIssue[] = [];
   const rows = args.entries.map((entry, i) => {
@@ -131,7 +138,9 @@ export async function recordDailyActivity(
       message: "記録の内容に不備があったため、保存しませんでした。",
       fixHint: `次の項目を直して、全件をもう一度送ってください。${issues
         .map((x) => `${x.path}: ${x.message}`)
-        .join(" / ")}（この業種のカテゴリ: ${categoriesOf(ctx.domainType).join(", ")}）`,
+        .join(" / ")}（この業種のカテゴリ: ${categoriesOf(ctx.domainType).join(", ")}）${
+        !recordsCondition && args.entries.some((e) => e.category === "condition") ? NO_CONDITION_HINT : ""
+      }`,
       fields: [...new Set(issues.map((x) => x.path))],
     });
   }
@@ -149,7 +158,9 @@ export async function recordDailyActivity(
     saved: rows.map((r) => ({ id: r.id, category: r.entry.category, recorded_at: r.recordedAt })),
     today_totals: sumDailyTotals(ctx.domainType, [...existing, ...added]),
   };
-  if (args.entries.some((e) => e.condition_level === "urgent")) result.follow_up = URGENT_FOLLOW_UP;
+  if (args.entries.some((e) => e.condition_level === "urgent")) {
+    result.follow_up = recordsCondition ? URGENT_FOLLOW_UP : URGENT_NOT_RECORDED;
+  }
 
   const created = msToIso(nowMs);
   const inserts = rows.map((r) =>
@@ -166,7 +177,7 @@ export async function recordDailyActivity(
         r.entry.category,
         r.entry.summary,
         r.entry.metrics === undefined ? null : JSON.stringify(r.entry.metrics),
-        r.entry.condition_level,
+        recordsCondition ? r.entry.condition_level : "normal",
         created,
       ),
   );

@@ -1,5 +1,5 @@
 {
-  "$comment": "english の metrics（docs/detailed-design.md 4.3）。condition は common.json。x-daily-sum: true の項目は today_totals で1日合計する。",
+  "$comment": "english の metrics（docs/detailed-design.md 4.3）。体調は記録しないので、common.json の condition は使わない（決定37）。x-daily-sum: true の項目は today_totals で1日合計する。",
   "categories": {
     "study": {
       "type": "object",

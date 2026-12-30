@@ -1,8 +1,9 @@
 import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
-import { CONSENT_ITEMS } from "./consent";
+import { type Consent, consentOf } from "./consent";
 import { type IdpName, idpLabel } from "./idp";
 import type { AuthProps } from "./props";
 import { MAX_IMAGE_SIDE } from "../lib/png";
+import type { DomainType } from "../skills";
 
 /** 認可フローの画面（docs/basic-design.md 4.4.1）。外から来た文字列は html`` が必ずエスケープする。 */
 class Html {
@@ -73,10 +74,14 @@ export function connectPage(role: AuthProps["role"], idp: IdpName, app: ConsentD
   );
 }
 
-export function invitePage(invite: { role: AuthProps["role"]; display_name: string; workspace_name: string }, token: string, idp: IdpName) {
+export function invitePage(
+  invite: { role: AuthProps["role"]; display_name: string; workspace_name: string; domain_type: DomainType },
+  token: string,
+  idp: IdpName,
+) {
   const next =
     invite.role === "client"
-      ? "ログインのあと、健康情報の取り扱いについて確認していただきます。"
+      ? `ログインのあと、${consentOf(invite.domain_type).title}確認していただきます。`
       : "ログインすると、事業者として登録されます。";
   return page(
     `${invite.workspace_name} からの招待`,
@@ -107,12 +112,12 @@ export function otherShopPage(
 }
 
 /** 店の名前は同意文（版で管理する）の外に出す。どの店に記録を預けるのかを、同意する前に分かるようにする */
-export function healthConsentPage(handle: string, workspaceName: string, revised: boolean, headers: Headers) {
-  const items = CONSENT_ITEMS.map((item) => html`<dt>${item.title}</dt><dd>${item.text}</dd>`);
+export function consentPage(consent: Consent, handle: string, workspaceName: string, revised: boolean, headers: Headers) {
+  const items = consent.items.map((item) => html`<dt>${item.title}</dt><dd>${item.text}</dd>`);
   const shop = revised ? `「${workspaceName}」に登録しています` : `「${workspaceName}」への登録`;
   const note = revised ? "内容が新しくなりました。続けて使うには、あらためて同意が必要です。" : "登録には、次の内容への同意が必要です。";
   return page(
-    "健康情報の取り扱いについて",
+    consent.title,
     html`<p><strong>${shop}</strong></p><p>${note}</p><dl>${items}</dl>
 <form method="post" action="/consent"><input type="hidden" name="handle" value="${handle}">
 <button class="primary" name="decision" value="approve">同意する</button>

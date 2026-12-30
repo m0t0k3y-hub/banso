@@ -11,7 +11,7 @@ import type { DomainType } from "./skills";
 
 /**
  * 業種別の記録カテゴリと metrics のスキーマ（docs/detailed-design.md 4.3）。
- * スキーマの正は schemas/metrics/*.json。condition は全業種共通（common.json）。
+ * スキーマの正は schemas/metrics/*.json。condition（common.json）は体調を記録する業種だけが持つ。english は記録しない（13章、決定37）。
  */
 interface MetricsFile {
   categories: Record<string, unknown>;
@@ -30,7 +30,7 @@ function buildCategories(...files: MetricsFile[]): Record<string, JsonSchema> {
 
 export const metricsSchemas: Record<DomainType, Record<string, JsonSchema>> = {
   fitness: buildCategories(fitnessMetrics, commonMetrics),
-  english: buildCategories(englishMetrics, commonMetrics),
+  english: buildCategories(englishMetrics),
   beauty_esthetic: buildCategories(beautyEstheticMetrics, commonMetrics),
 };
 
@@ -60,6 +60,11 @@ export function isDomainType(value: string): value is DomainType {
 
 export function categoriesOf(domain: DomainType): string[] {
   return Object.keys(metricsSchemas[domain]);
+}
+
+/** 体調を記録する業種か。記録しない業種では condition_level は常に normal とする */
+export function tracksCondition(domain: DomainType): boolean {
+  return Object.hasOwn(metricsSchemas[domain], "condition");
 }
 
 /** カテゴリと metrics を検証する。問題がなければ空配列。`prefix` はエラーの項目名の先頭（例 `entries[0]`）。 */
