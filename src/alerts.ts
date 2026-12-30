@@ -24,7 +24,8 @@ export async function notifyOperator(env: Env, nowMs: number, failedJobs: string
   const alerts: Alert[] = [];
   if (failedJobs.length > 0) {
     const late = failedJobs.includes("delete_clients") ? "\n退会から30日を過ぎた顧客の削除が遅れています。早めに確認してください。" : "";
-    alerts.push({ kind: "cron", text: `定期処理が失敗しました: ${failedJobs.join(", ")}\n次の回（1時間後）に自動でやり直します。${late}` });
+    const unsent = failedJobs.includes("send_urgent_notices") ? "\n「要対応」を事業者に知らせるメールを送れていません。早めに確認してください。" : "";
+    alerts.push({ kind: "cron", text: `定期処理が失敗しました: ${failedJobs.join(", ")}\n次の回（1時間後）に自動でやり直します。${late}${unsent}` });
   }
 
   // D1 の障害こそ知らせたいので、D1 を読めなくても Cron の失敗は送る

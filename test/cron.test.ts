@@ -35,7 +35,7 @@ async function fullClient(): Promise<string> {
   await invite.statement.run();
   const sub = `line-${uuidv7()}`;
   const tokenHash = await inviteTokenHash(invite.token);
-  await acceptInvite(env.DB, { tokenHash, idp: "line", identity: { sub, name: null }, consentVersion: "v" });
+  await acceptInvite(env.DB, { tokenHash, idp: "line", identity: { sub, name: null, email: null }, consentVersion: "v" });
   const id = (await env.DB.prepare("SELECT id FROM users WHERE idp_sub = ?").bind(sub).first<{ id: string }>())!.id;
   await callTool("/mcp/client", id, "record_daily_activity", {
     entries: [{ category: "meal", summary: "朝食", condition_level: "normal" }],
@@ -43,6 +43,7 @@ async function fullClient(): Promise<string> {
   const note = { action: "create", client_id: id, kind: "direct_note", body: "伝言", valid_until: msToIso(NOW + DAY) };
   const asked = await callTool<{ confirm_token: string }>("/mcp/provider", s.ownerId, "set_timed_message", note);
   await callTool("/mcp/provider", s.ownerId, "set_timed_message", { ...note, confirm_token: asked.structuredContent.confirm_token });
+  await env.DB.prepare("INSERT INTO urgent_notices (client_id, recipient_id, created_at) VALUES (?, ?, ?)").bind(id, s.ownerId, msToIso(NOW)).run();
   return id;
 }
 
@@ -53,6 +54,7 @@ const OWNED: [string, string][] = [
   ["daily_logs", "client_id"],
   ["timed_messages", "client_id"],
   ["idempotency_keys", "user_id"],
+  ["urgent_notices", "client_id"],
   ["invites", "used_by"],
 ];
 

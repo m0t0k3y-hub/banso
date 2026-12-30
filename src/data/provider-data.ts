@@ -153,6 +153,9 @@ export async function livePeriods(db: D1Database, ref: ClientRef, now: string): 
   return results;
 }
 
+/** 体調のアラートを出す期間（今日を含む日数、店の日付）。要対応のメール通知も同じ期間に揃える */
+export const ALERT_DAYS = 7;
+
 export type Alert = "urgent" | "caution" | "inactive";
 
 export interface ClientStatusRow extends Deactivated {

@@ -27,6 +27,7 @@ pnpm test
 3. `pnpm exec wrangler secret put <名前>` で `CONFIRM_TOKEN_SECRET`・`LINE_CHANNEL_ID`・`LINE_CHANNEL_SECRET`・`GOOGLE_CLIENT_ID`・`GOOGLE_CLIENT_SECRET` を登録する。
 4. `wrangler.jsonc` の `ratelimits` の `namespace_id` が、同じ Cloudflare アカウントのほかの Worker と重なっていないか確かめる（重なるとカウンタを共有する）。
 5. 運営者への通知メールを設定する。Cloudflare の Email Service に差出人のドメインを登録し、宛先のアドレスを確認済み（verified destination address）にしてから、`pnpm exec wrangler secret put` で `ALERT_EMAIL_FROM` と `ALERT_EMAIL_TO` を登録する。
+6. 「要対応」の記録を事業者に知らせるメールも、5 の差出人から送る。確認済みでない事業者のアドレスに送るには、Workers の有料プランが要る。Google Cloud の OAuth 同意画面には、スコープ `email` を足す。
 
 ## 運営者CLI
 

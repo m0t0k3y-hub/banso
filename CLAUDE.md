@@ -43,6 +43,7 @@
 - `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
 - `src/cron.ts`: 1時間ごとの掃除と、退会30日後の物理削除。`users` を参照する列を足すときは、削除の順番（CASCADE か、先に消すか）もここで決める。
 - `src/lib/monitor.ts` / `src/alerts.ts`: 監視と運営者へのメール通知。件数を D1 の `ops_counters` に1時間単位で数え、Cron が条件を超えたものだけ送る。メールと件数には、利用者や店を表す情報を入れない。
+- `src/urgent-notices.ts`: 要対応の記録を担当者とオーナーに知らせるメール（詳細設計17章）。顧客・症状・店を表す情報は入れない。顧客側のツール結果やSKILLでは、通知に触れない。
 - `skills/`: SKILL本文。`common/` は `server/discover` の instructions、`domains/` は `get_daily_briefing` で配る業種層（4,000字以内、テストで検査）。front matter の `version` を上げてから変更する。
 - `migrations/`: D1マイグレーション。既存ファイルは書き換えず、変更は新しい番号のファイルで追加する。
 

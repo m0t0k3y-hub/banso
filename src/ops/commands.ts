@@ -96,13 +96,13 @@ export const commands: Record<string, Command> = {
     async prepare({ env, nowMs }, id) {
       const ws = await findWorkspace(env.DB, id);
       const providers = await env.DB.prepare(
-        `SELECT u.id, u.display_name, u.provider_role, u.status,
+        `SELECT u.id, u.display_name, u.provider_role, u.status, u.email IS NOT NULL AS has_email,
                 (SELECT COUNT(*) FROM client_profiles p JOIN users c ON c.id = p.client_id
                   WHERE p.assigned_provider_id = u.id AND c.status = 'active') AS clients
            FROM users u WHERE u.workspace_id = ? AND u.role = 'provider' ORDER BY u.id`,
       )
         .bind(id)
-        .all<{ id: string; display_name: string; provider_role: string; status: string; clients: number }>();
+        .all<{ id: string; display_name: string; provider_role: string; status: string; has_email: number; clients: number }>();
       const left = await env.DB.prepare(
         `SELECT id, display_name, deactivated_at FROM users
           WHERE workspace_id = ? AND role = 'client' AND status = 'deactivated' AND deactivated_at > ? ORDER BY deactivated_at`,
@@ -121,7 +121,7 @@ export const commands: Record<string, Command> = {
             追記欄: ws.skill_addendum ?? "（なし）",
           }),
           "事業者:",
-          ...providers.results.map((p) => `  ${p.id}  ${p.provider_role}  ${p.status}  ${p.display_name}  担当${p.clients}人`),
+          ...providers.results.map((p) => `  ${p.id}  ${p.provider_role}  ${p.status}  ${p.display_name}  担当${p.clients}人  通知メール${p.has_email ? "あり" : "なし"}`),
           "復旧できる退会者:",
           ...left.results.map(
             (c) => `  ${c.id}  ${c.display_name}  削除予定 ${msToIso(deletionScheduledMs(Date.parse(c.deactivated_at)))}`,
@@ -210,7 +210,7 @@ export const commands: Record<string, Command> = {
           const now = msToIso(nowMs);
           // 確認のあとで担当が増えた場合に備え、条件は更新と同じ文で確かめる
           const { meta } = await env.DB.prepare(
-            `UPDATE users SET status = 'deactivated', deactivated_at = ?, deactivated_by = NULL, deactivation_reason = ?, updated_at = ?
+            `UPDATE users SET status = 'deactivated', deactivated_at = ?, deactivated_by = NULL, deactivation_reason = ?, email = NULL, updated_at = ?
               WHERE id = ? AND role = 'provider' AND provider_role = 'staff' AND status = 'active'
                 AND NOT EXISTS (SELECT 1 FROM client_profiles p JOIN users c ON c.id = p.client_id
                                  WHERE p.assigned_provider_id = users.id AND c.status = 'active')`,

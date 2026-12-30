@@ -494,6 +494,7 @@ WHERE workspace_id = token.workspace_id
 | `condition_level` | 顧客側AIが付ける体調レベル。`normal`（問題なし）／`caution`（軽い不調）／`urgent`（痛み・ケガ・強い肌トラブル等の要対応）。判定基準は業種別SKILLに記述する。体調を記録しない業種（english）では常に `normal`。 |
 
 * **`urgent` 時の連携**: `record_daily_activity` の結果に「`get_contact_guide` を呼び、担当事業者へのLINE連絡を案内すること」という指示を含め、顧客側AIに誘導させる（5.2）。  
+* **事業者への通知**: `urgent` の記録があったことを、担当事業者とオーナーにメールで知らせる。本文には顧客や症状を書かない（詳細設計17章）。  
 * **事業者側のアラート算出（UC-04）**: `list_clients_status` はD1のルールで以下を算出し、`urgent` → `caution` → 未記録の順に並べる。  
   * 直近7日以内に `urgent` の記録がある  
   * 直近7日以内に `caution` の記録がある  

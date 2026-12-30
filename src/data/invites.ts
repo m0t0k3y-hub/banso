@@ -96,9 +96,9 @@ export async function acceptInvite(
       // ロールと IdP・同意の組が合わない場合は1件も作らない
       db
         .prepare(
-          `INSERT INTO users (id, workspace_id, role, provider_role, idp, idp_sub, display_name, idp_display_name,
+          `INSERT INTO users (id, workspace_id, role, provider_role, idp, idp_sub, display_name, idp_display_name, email,
                               consented_at, consent_version, created_at, updated_at)
-           SELECT ?, i.workspace_id, i.role, i.provider_role, ?, ?, i.display_name, ?, ?, ?, ?, ? ${OPEN_INVITE}
+           SELECT ?, i.workspace_id, i.role, i.provider_role, ?, ?, i.display_name, ?, ?, ?, ?, ?, ? ${OPEN_INVITE}
               AND i.role = ?`,
         )
         .bind(
@@ -106,6 +106,7 @@ export async function acceptInvite(
           idp,
           identity.sub,
           identity.name,
+          identity.email,
           consentVersion ? now : null,
           consentVersion,
           now,
