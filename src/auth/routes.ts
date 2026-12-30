@@ -7,7 +7,8 @@ import {
 import { type Context, Hono } from "hono";
 import { acceptInvite, findOpenInvite, inviteTokenHash } from "../data/invites";
 import { deletionScheduledMs } from "../data/deactivate-client";
-import { type AuthUser, findRegistration, findUserById, findUserByIdp, recordConsent, type Registration, toAuthProps } from "../data/users";
+import { type AuthUser, findRegistration, findUserById, findUserByIdp, recordConsent, type Registration, saveProviderEmail, toAuthProps } from "../data/users";
+import { tracksCondition } from "../domains";
 import { addDays, localDate } from "../lib/time";
 import { consentOf } from "./consent";
 import {
@@ -102,6 +103,10 @@ async function authorizeCallback(c: C, idp: IdpName): Promise<Response> {
   }
   if (user.status !== "active") return inactivePage(user, headers);
 
+  if (user.role === "provider" && identity.email) {
+    const { domain_type } = await requireRegistration(c.env.DB, user.id);
+    if (tracksCondition(domain_type)) await saveProviderEmail(c.env.DB, user.id, identity.email);
+  }
   if (user.role === "client" && user.consent_version !== (await requireRegistration(c.env.DB, user.id)).consent.version) {
     return askConsent(c.env, { type: "reconsent", userId: user.id, request }, headers);
   }
@@ -163,7 +168,9 @@ async function inviteCallback(c: C, idp: IdpName, handle: string): Promise<Respo
 async function register(env: Env, idp: IdpName, tokenHash: string, identity: IdpIdentity, consentVersion: string | null) {
   // 使ったあとの招待は引けないので、店の名前は先に取る
   const invite = await findOpenInvite(env.DB, tokenHash);
-  const result = await acceptInvite(env.DB, { tokenHash, idp, identity, consentVersion });
+  // メールアドレスは要対応の通知にだけ使うので、体調を記録しない業種では保存しない
+  const email = invite && tracksCondition(invite.domain_type) ? identity.email : null;
+  const result = await acceptInvite(env.DB, { tokenHash, idp, identity: { ...identity, email }, consentVersion });
   logAuth("invite", result);
   if (!invite || result === "invite_unavailable") return inviteUnavailablePage();
   if (result === "already_registered") {

@@ -4,6 +4,7 @@ import { revokeUserGrants } from "./auth/revoke";
 import { DELETION_GRACE_MS } from "./data/deactivate-client";
 import { IDEMPOTENCY_TTL_MS } from "./lib/idempotency";
 import { msToIso } from "./lib/time";
+import { retryUrgentNotices } from "./urgent-notices";
 
 /** 1回の実行で削除する顧客の上限。残りは次の回に消す */
 const MAX_CLIENTS_PER_RUN = 100;
@@ -16,6 +17,7 @@ const PURGE_CURSOR_KEY = "banso-purge-cursor";
  */
 export async function runScheduledJobs(env: Env, nowMs: number): Promise<void> {
   const jobs: Record<string, () => Promise<number>> = {
+    send_urgent_notices: () => retryUrgentNotices(env, nowMs),
     delete_clients: () => deleteExpiredClients(env, nowMs),
     delete_invites: () => deleteExpiredInvites(env.DB, nowMs),
     delete_idempotency_keys: () => deleteIdempotencyKeys(env.DB, nowMs),

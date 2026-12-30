@@ -52,6 +52,14 @@ export function toAuthProps(user: AuthUser): AuthProps {
   return props;
 }
 
+/** 要対応の通知の宛先（docs/detailed-design.md 17章）。Google 側で変わることがあるので、ログインのたびに揃える */
+export async function saveProviderEmail(db: D1Database, userId: string, email: string): Promise<void> {
+  await db
+    .prepare("UPDATE users SET email = ?1, updated_at = ?2 WHERE id = ?3 AND role = 'provider' AND status = 'active' AND email IS NOT ?1")
+    .bind(email, nowIso(), userId)
+    .run();
+}
+
 /** 同意文の改訂後の再同意を記録する（docs/basic-design.md 6.3） */
 export async function recordConsent(db: D1Database, userId: string, version: string): Promise<void> {
   const now = nowIso();

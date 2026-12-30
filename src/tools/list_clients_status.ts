@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
-import { type Alert, clientStatusPage, findProvider, loadProviderContext } from "../data/provider-data";
+import { type Alert, ALERT_DAYS, clientStatusPage, findProvider, loadProviderContext } from "../data/provider-data";
 import { decodeCursor, encodeCursor } from "../lib/cursor";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
@@ -14,8 +14,6 @@ export const TOOL_NAME = "list_clients_status";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
-/** 体調アラートの対象（今日を含む日数） */
-const ALERT_DAYS = 7;
 const ALERTS: (Alert | null)[] = ["urgent", "caution", "inactive", null, null];
 
 const inputSchema = z.object({

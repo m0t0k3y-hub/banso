@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * 上流の本人確認（OpenID Connect、docs/basic-design.md 4.4.1）。顧客は LINE、事業者は Google。
- * 使うのは sub と表示名だけで、上流のアクセストークンは保存しない。
+ * 使うのは sub と表示名、事業者のメールアドレス（要対応の通知用）だけで、上流のアクセストークンは保存しない。
  */
 export type IdpName = "line" | "google";
 
@@ -10,6 +10,8 @@ export interface IdpIdentity {
   sub: string;
   /** IdP 側の表示名。users.idp_display_name に参考として残すだけ */
   name: string | null;
+  /** Google の確認済みのメールアドレス。LINE では取得しない */
+  email: string | null;
 }
 
 /** 上流とのやり取りの失敗。kind はログに出してよい種別だけにする。 */
@@ -29,6 +31,7 @@ export interface IdpChallenge {
 const PROVIDERS = {
   line: {
     label: "LINE",
+    scope: "openid profile",
     authorizeUrl: "https://access.line.me/oauth2/v2.1/authorize",
     tokenUrl: "https://api.line.me/oauth2/v2.1/token",
     issuers: ["https://access.line.me"],
@@ -37,6 +40,7 @@ const PROVIDERS = {
   },
   google: {
     label: "Google",
+    scope: "openid profile email",
     authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
     issuers: ["https://accounts.google.com", "accounts.google.com"],
@@ -67,7 +71,7 @@ export async function idpAuthorizeUrl(
     response_type: "code",
     client_id: id,
     redirect_uri: origin + callbackPath(idp),
-    scope: "openid profile",
+    scope: PROVIDERS[idp].scope,
     state,
     nonce: challenge.nonce,
     code_challenge: base64url(new Uint8Array(digest)),
@@ -84,9 +88,11 @@ const idTokenClaims = z.object({
   nonce: z.string(),
   sub: z.string().min(1).max(255),
   name: z.string().optional(),
+  email: z.string().max(254).optional(),
+  email_verified: z.boolean().optional(),
 });
 
-/** 認可コードを ID トークンに換え、本人の sub と表示名を返す */
+/** 認可コードを ID トークンに換え、本人の sub・表示名・メールアドレス（Google だけ）を返す */
 export async function exchangeIdpCode(
   env: Env,
   origin: string,
@@ -145,7 +151,11 @@ function verifyIdToken(idToken: unknown, idp: IdpName, clientId: string, nonce: 
   ) {
     throw new IdpError("invalid_id_token");
   }
-  return { sub: claims.sub, name: claims.name?.slice(0, 100) ?? null };
+  return {
+    sub: claims.sub,
+    name: claims.name?.slice(0, 100) ?? null,
+    email: idp === "google" && claims.email_verified ? (claims.email ?? null) : null,
+  };
 }
 
 function requireCredentials(env: Env, idp: IdpName): { id: string; secret: string } {

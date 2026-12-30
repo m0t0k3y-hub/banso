@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ClientProps } from "../auth/props";
 import { loadClientContext, metricsBetween } from "../data/client-data";
+import { ALERT_DAYS } from "../data/provider-data";
 import { categoriesOf, sumDailyTotals, tracksCondition, validateEntryMetrics } from "../domains";
 import { uuidv7 } from "../lib/ids";
 import {
@@ -15,6 +16,7 @@ import { addDays, localDate, msToIso, parseClientDateTime, startOfLocalDayMs } f
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
+import { queueUrgentNotices, sendUrgentNoticesSoon } from "../urgent-notices";
 
 /** docs/detailed-design.md 4.3 */
 export const TOOL_NAME = "record_daily_activity";
@@ -182,8 +184,14 @@ export async function recordDailyActivity(
       ),
   );
 
+  // 事業者の一覧で「要対応」になる期間の記録だけを知らせる（docs/detailed-design.md 17章）
+  const alertSince = msToIso(startOfLocalDayMs(addDays(today, -(ALERT_DAYS - 1)), ctx.timezone));
+  const notify =
+    recordsCondition && rows.some((r) => r.entry.condition_level === "urgent" && r.recordedAt >= alertSince);
+  const notices = notify ? [queueUrgentNotices(db, props, nowMs)] : [];
+
   try {
-    await db.batch([...inserts, ...storeStatements(db, key, props.user_id, TOOL_NAME, result, nowMs)]);
+    await db.batch([...inserts, ...notices, ...storeStatements(db, key, props.user_id, TOOL_NAME, result, nowMs)]);
   } catch (error) {
     // 同じキーの同時再送: 先に保存された結果を返す
     if (isUniqueViolation(error)) {
@@ -193,6 +201,7 @@ export async function recordDailyActivity(
     throw error;
   }
 
+  if (notify) sendUrgentNoticesSoon(props.user_id, nowMs);
   return toolOk(result, savedMessage(result));
 }
 

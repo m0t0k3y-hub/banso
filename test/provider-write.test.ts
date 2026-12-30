@@ -321,7 +321,7 @@ describe("create_invite（docs/detailed-design.md 4.11）", () => {
     expect(await page.text()).toContain("山田 花");
     const tokenHash = await inviteTokenHash(tokenOf(r.structuredContent));
     const sub = `line-${tokenHash}`;
-    expect(await acceptInvite(env.DB, { tokenHash, idp: "line", identity: { sub, name: null }, consentVersion: "v" })).toBe("accepted");
+    expect(await acceptInvite(env.DB, { tokenHash, idp: "line", identity: { sub, name: null, email: null }, consentVersion: "v" })).toBe("accepted");
     const user = await first("SELECT id, display_name FROM users WHERE idp_sub = ?", sub);
     expect(user!.display_name).toBe("山田 花");
     expect(await assignedTo(user!.id)).toBe(staffId);

@@ -222,6 +222,37 @@ describe("認可（登録済みの利用者）", () => {
     expect((await listTools("/mcp/provider", access_token)).status).toBe(200);
   });
 
+  it("事業者のログインのたびに、確認済みのメールアドレスを保存する。LINE と英会話の店では保存しない", async () => {
+    const app = await registerApp();
+    const emailOf = async (id: string) =>
+      (await env.DB.prepare("SELECT email FROM users WHERE id = ?").bind(id).first<{ email: string | null }>())!.email;
+    const loginAs = async (role: "client" | "provider", sub: string, claims: Claims) => {
+      const browser = new Browser();
+      const idp = mockIdp(sub, claims);
+      const idpUrl = await approveConnection(browser, app, role);
+      expect((await comeBack(browser, idpUrl, idp)).status).toBe(302);
+      return idpUrl.searchParams.get("scope");
+    };
+    const google = `google-${s.ownerId}`;
+    expect(await loginAs("provider", google, { email: "a@example.com", email_verified: true })).toBe("openid profile email");
+    expect(await emailOf(s.ownerId)).toBe("a@example.com");
+    await loginAs("provider", google, { email: "b@example.com", email_verified: true });
+    expect(await emailOf(s.ownerId)).toBe("b@example.com");
+    // 確認されていないアドレスや、アドレスなしでは上書きしない
+    await loginAs("provider", google, { email: "c@example.com", email_verified: false });
+    await loginAs("provider", google, {});
+    expect(await emailOf(s.ownerId)).toBe("b@example.com");
+
+    await setConsent(CONSENT_VERSION);
+    expect(await loginAs("client", `line-${s.clientId}`, { email: "d@example.com", email_verified: true })).toBe("openid profile");
+    expect(await emailOf(s.clientId)).toBeNull();
+
+    const english = await seed();
+    await env.DB.prepare("UPDATE workspaces SET domain_type = 'english' WHERE id = ?").bind(english.workspaceId).run();
+    await loginAs("provider", `google-${english.ownerId}`, { email: "e@example.com", email_verified: true });
+    expect(await emailOf(english.ownerId)).toBeNull();
+  });
+
   it("接続の許可画面はアプリ名をエスケープし、枠内表示を禁じる", async () => {
     const app = await registerApp("<script>alert(1)</script>");
     const shown = await new Browser().send(await authorizeUrl(app, "client"));
@@ -472,9 +503,16 @@ describe("招待の受諾", () => {
   it("スタッフ: Google ログインだけで登録される", async () => {
     const token = await invite("staff");
     const sub = `google-new-${token}`;
-    const done = await login(new Browser(), token, mockIdp(sub));
+    expect((await new Browser().send(`/invite/${token}`)).body).toContain("メールアドレスを保存し");
+    const done = await login(new Browser(), token, mockIdp(sub, { email: "staff@example.com", email_verified: true }));
     expect(done.body).toContain(`${ORIGIN}/mcp/provider`);
-    expect(await userBySub(sub)).toMatchObject({ role: "provider", provider_role: "staff", idp: "google", consented_at: null });
+    expect(await userBySub(sub)).toMatchObject({
+      role: "provider",
+      provider_role: "staff",
+      idp: "google",
+      consented_at: null,
+      email: "staff@example.com",
+    });
   });
 
   it("開くだけでは使われず、期限切れ・存在しない・停止中の店の招待は使えない", async () => {

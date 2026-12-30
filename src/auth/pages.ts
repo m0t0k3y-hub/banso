@@ -2,6 +2,7 @@ import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { type Consent, consentOf } from "./consent";
 import { type IdpName, idpLabel } from "./idp";
 import type { AuthProps } from "./props";
+import { tracksCondition } from "../domains";
 import { MAX_IMAGE_SIDE } from "../lib/png";
 import type { DomainType } from "../skills";
 
@@ -60,13 +61,17 @@ export function connectPage(role: AuthProps["role"], idp: IdpName, app: ConsentD
     role === "client"
       ? "あなたの記録・目標・お店からの伝言の閲覧、記録の追加、退会の申請"
       : "担当するお客さまの記録の閲覧、目標や伝言の登録、招待などの操作";
+  const email =
+    role === "provider"
+      ? html`<p>体調を記録するお店では、Googleアカウントのメールアドレスを保存し、「要対応」の記録があったときのお知らせに使います。</p>`
+      : html``;
   const loopback = app.redirectIsLoopback
     ? html`<p class="warn">接続先は、この端末で動いているアプリです。いま自分でアプリから接続を始めた場合だけ、続けてください。</p>`
     : html``;
   return page(
     `${app.clientName} の接続を許可しますか？`,
     html`${origin}<p>許可すると、接続の情報を <strong>${app.redirectHost}</strong> に送ります。</p>
-<p>できるようになること: ${access}</p>${loopback}
+<p>できるようになること: ${access}</p>${email}${loopback}
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${handle}">
 <button class="primary" name="decision" value="approve">許可して${idpLabel(idp)}でログイン</button>
 <button name="decision" value="deny">やめる</button></form>`,
@@ -82,7 +87,9 @@ export function invitePage(
   const next =
     invite.role === "client"
       ? `ログインのあと、${consentOf(invite.domain_type).title}確認していただきます。`
-      : "ログインすると、事業者として登録されます。";
+      : tracksCondition(invite.domain_type)
+        ? "ログインすると、事業者として登録されます。Googleアカウントのメールアドレスを保存し、「要対応」の記録があったときのお知らせに使います。"
+        : "ログインすると、事業者として登録されます。";
   return page(
     `${invite.workspace_name} からの招待`,
     html`<p>${invite.display_name} さん宛ての招待です。ご本人の${idpLabel(idp)}アカウントでログインしてください。</p><p>${next}</p>
