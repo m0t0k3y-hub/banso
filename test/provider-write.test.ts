@@ -315,6 +315,8 @@ describe("create_invite（docs/detailed-design.md 4.11）", () => {
 
   it("MCP 経由で発行したリンクは開けて、受諾すると発行者が担当になる", async () => {
     const r = await callTool<Any>("/mcp/provider", staffId, "create_invite", { invite_type: "client", display_name: "山田 花" });
+    expect(r.structuredContent.workspace_name).toBe("テストジム");
+    expect(JSON.stringify(r)).toContain("「テストジム」への、山田 花さんの招待リンク");
     const page = await exports.default.fetch(r.structuredContent.invite_url);
     expect(await page.text()).toContain("山田 花");
     const tokenHash = await inviteTokenHash(tokenOf(r.structuredContent));
@@ -335,6 +337,15 @@ describe("create_invite（docs/detailed-design.md 4.11）", () => {
     }
     const r = await invite({ invite_type: "client", display_name: "x", assigned_provider_id: staffId });
     expect((await first("SELECT assigned_provider_id AS p FROM invites WHERE token_hash = ?", await inviteTokenHash(tokenOf(r))))!.p).toBe(staffId);
+  });
+
+  it("店の名前が無い保存済みの結果でも、再送には今の店の名前を付ける", async () => {
+    const args = { invite_type: "client", display_name: "山田 花", idempotency_key: crypto.randomUUID() };
+    const first = await callTool<Any>("/mcp/provider", s.ownerId, "create_invite", args);
+    await env.DB.prepare("UPDATE idempotency_keys SET result_json = json_remove(result_json, '$.workspace_name') WHERE user_id = ?").bind(s.ownerId).run();
+    const again = await callTool<Any>("/mcp/provider", s.ownerId, "create_invite", args);
+    expect(again.isError).toBeFalsy();
+    expect(again.structuredContent).toEqual(first.structuredContent);
   });
 
   it("スタッフ招待は staff として登録され、オーナーにはならない", async () => {

@@ -161,23 +161,28 @@ async function inviteCallback(c: C, idp: IdpName, handle: string): Promise<Respo
 }
 
 async function register(env: Env, idp: IdpName, tokenHash: string, identity: IdpIdentity, consentVersion: string | null) {
+  // 使ったあとの招待は引けないので、店の名前は先に取る
+  const invite = await findOpenInvite(env.DB, tokenHash);
   const result = await acceptInvite(env.DB, { tokenHash, idp, identity, consentVersion });
   logAuth("invite", result);
-  if (result === "invite_unavailable") return inviteUnavailablePage();
+  if (!invite || result === "invite_unavailable") return inviteUnavailablePage();
   if (result === "already_registered") {
     const existing = await findUserByIdp(env.DB, idp, identity.sub);
     if (!existing) throw new Error("idp_sub conflict without a matching user");
     return alreadyRegisteredPage(env.DB, existing, tokenHash);
   }
-  return registeredPage(idp === "line" ? RESOURCES.client : RESOURCES.provider, new Headers());
+  return registeredPage(invite.workspace_name, idp === "line" ? RESOURCES.client : RESOURCES.provider, new Headers());
 }
 
 // --- 健康情報の同意 ---
 
 async function askConsent(env: Env, pending: PendingConsent, headers = new Headers()): Promise<Response> {
+  const shop =
+    pending.type === "invite" ? await findOpenInvite(env.DB, pending.tokenHash) : await findRegistration(env.DB, pending.userId);
+  if (!shop) return inviteUnavailablePage();
   const { handle, cookie } = await beginTransaction(env, "consent", pending);
   headers.append("Set-Cookie", cookie);
-  return healthConsentPage(handle, pending.type === "reconsent", headers);
+  return healthConsentPage(handle, shop.workspace_name, pending.type === "reconsent", headers);
 }
 
 authRoutes.post("/consent", async (c) => {

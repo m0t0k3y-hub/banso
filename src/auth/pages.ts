@@ -106,12 +106,14 @@ export function otherShopPage(
   );
 }
 
-export function healthConsentPage(handle: string, revised: boolean, headers: Headers) {
+/** 店の名前は同意文（版で管理する）の外に出す。どの店に記録を預けるのかを、同意する前に分かるようにする */
+export function healthConsentPage(handle: string, workspaceName: string, revised: boolean, headers: Headers) {
   const items = CONSENT_ITEMS.map((item) => html`<dt>${item.title}</dt><dd>${item.text}</dd>`);
+  const shop = revised ? `「${workspaceName}」に登録しています` : `「${workspaceName}」への登録`;
   const note = revised ? "内容が新しくなりました。続けて使うには、あらためて同意が必要です。" : "登録には、次の内容への同意が必要です。";
   return page(
     "健康情報の取り扱いについて",
-    html`<p>${note}</p><dl>${items}</dl>
+    html`<p><strong>${shop}</strong></p><p>${note}</p><dl>${items}</dl>
 <form method="post" action="/consent"><input type="hidden" name="handle" value="${handle}">
 <button class="primary" name="decision" value="approve">同意する</button>
 <button name="decision" value="deny">同意しない</button></form>`,
@@ -119,9 +121,9 @@ export function healthConsentPage(handle: string, revised: boolean, headers: Hea
   );
 }
 
-export function registeredPage(mcpUrl: string, headers: Headers) {
+export function registeredPage(workspaceName: string, mcpUrl: string, headers: Headers) {
   return page(
-    "登録が完了しました",
+    `「${workspaceName}」への登録が完了しました`,
     html`<p>続けて、ふだん使っているAIアプリ（ChatGPT または Claude）に接続します。</p>
 <ol><li>AIアプリの設定で、コネクタ（外部サービスとの接続）を追加する画面を開きます。</li>
 <li>接続先のURLに、次を貼り付けます。<br><code>${mcpUrl}</code></li>

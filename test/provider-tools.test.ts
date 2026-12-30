@@ -99,6 +99,8 @@ describe("権限", () => {
     expect(ids(asOwner.structuredContent).sort()).toEqual([s.clientId, staffClient].sort());
     const asStaff = await callTool<ListResult>("/mcp/provider", staffId, "list_clients_status");
     expect(ids(asStaff.structuredContent)).toEqual([staffClient]);
+    // どの店につながっているかを確かめられる
+    for (const r of [asOwner, asStaff]) expect(r.structuredContent).toMatchObject({ workspace_name: "テストジム" });
 
     const ok = await callTool<Detail>("/mcp/provider", staffId, "get_client_detail", { client_id: staffClient });
     expect(ok.structuredContent.profile.display_name).toBe("鈴木　一郎");

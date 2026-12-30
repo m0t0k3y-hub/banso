@@ -33,6 +33,8 @@ const inputSchema = z.object({
 type Input = z.infer<typeof inputSchema>;
 
 const outputSchema = z.object({
+  /** いまつながっている店 */
+  workspace_name: z.string(),
   clients: z.array(
     z.object({
       client_id: z.string(),
@@ -63,7 +65,7 @@ export function registerListClientsStatus(server: McpServer, props: ProviderProp
         "「今日気をつける人は？」のような質問や、名前から client_id を調べるときに呼ぶ。" +
         "urgent / caution は直近7日の体調の記録、inactive は記録が途切れていることを表す。" +
         "unconfirmed_notes は、有効な伝言のうち顧客がまだ確認していない件数。" +
-        "オーナーには店の全顧客、スタッフには自分の担当だけが返る。",
+        "オーナーには店の全顧客、スタッフには自分の担当だけが返る。workspace_name は、いまつながっている店の名前。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false },
@@ -134,6 +136,7 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
 
   const last = page.rows.at(-1);
   const result: Output = {
+    workspace_name: ctx.workspaceName,
     clients: page.rows.map((row) => ({
       client_id: row.id,
       display_name: row.display_name,
@@ -157,7 +160,7 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
       ? "条件に合う顧客はいません。"
       : `顧客を${result.clients.length}人返します（注意が必要な人: ${alerts}人）。` +
         (result.next_cursor ? "続きがあります（next_cursor を cursor に渡す）。" : "");
-  return toolOk(result, summary);
+  return toolOk(result, `「${ctx.workspaceName}」の顧客の状況です。${summary}`);
 }
 
 function daysBetween(from: string, to: string): number {

@@ -33,6 +33,7 @@ const outputSchema = z.object({
   expires_at: z.string(),
   display_name: z.string(),
   invite_type: z.enum(["client", "staff"]),
+  workspace_name: z.string(),
 });
 
 type Output = z.infer<typeof outputSchema>;
@@ -44,7 +45,7 @@ export function registerCreateInvite(server: McpServer, props: ProviderProps, db
       title: "招待リンクの発行",
       description:
         "顧客またはスタッフの招待リンクを発行する。リンクは1回限り・7日間有効で、あとから再表示できない。" +
-        "返ってきた invite_url を利用者にそのまま見せ、本人にだけ送るよう伝える。",
+        "返ってきた invite_url を、どの店（workspace_name）の招待かと合わせて利用者にそのまま見せ、本人にだけ送るよう伝える。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -58,7 +59,8 @@ export function registerCreateInvite(server: McpServer, props: ProviderProps, db
 }
 
 export async function createInvite(db: D1Database, props: ProviderProps, args: Input, nowMs: number = Date.now()) {
-  if (!(await loadProviderContext(db, props))) return providerUnavailable();
+  const ctx = await loadProviderContext(db, props);
+  if (!ctx) return providerUnavailable();
   const isOwner = props.provider_role === "owner";
   const staffInvite = args.invite_type === "staff";
   if (staffInvite && !isOwner) {
@@ -81,7 +83,8 @@ export async function createInvite(db: D1Database, props: ProviderProps, args: I
 
   const key = await idempotencyKey(props.user_id, TOOL_NAME, args, nowMs);
   const stored = await findStoredResult<Output>(db, key, props.user_id, nowMs);
-  if (stored) return toolOk(stored, inviteMessage(stored));
+  // workspace_name は後から足した項目なので、保存済みの結果に無いことがある
+  if (stored) return inviteResult({ ...stored, workspace_name: ctx.workspaceName });
 
   const invite = await createInviteStatement(
     db,
@@ -99,11 +102,15 @@ export async function createInvite(db: D1Database, props: ProviderProps, args: I
     expires_at: invite.expiresAt,
     display_name: args.display_name,
     invite_type: args.invite_type,
+    workspace_name: ctx.workspaceName,
   };
   const saved = await commitWithResult(db, [invite.statement], { key, userId: props.user_id, toolName: TOOL_NAME, result }, nowMs);
-  return toolOk(saved, inviteMessage(saved));
+  return inviteResult({ ...saved, workspace_name: ctx.workspaceName });
 }
 
-function inviteMessage(result: Output): string {
-  return `${result.display_name}さんの招待リンクを発行しました。本人にだけ送るよう伝えてください。リンクはあとから再表示できません。`;
+function inviteResult(result: Output) {
+  return toolOk(
+    result,
+    `「${result.workspace_name}」への、${result.display_name}さんの招待リンクを発行しました。どの店の招待かを添えて利用者に見せ、本人にだけ送るよう伝えてください。リンクはあとから再表示できません。`,
+  );
 }

@@ -26,6 +26,7 @@
 | 1.18 | 2026-12-29 | 決定33（伝言の確認とアーカイブ）を反映（2.4・4.2・4.5・4.7・4.8・5章・12章）し、4.19・16章を新設。 |
 | 1.19 | 2026-12-29 | 決定34（試用のためのダミー顧客）を反映（9章）。 |
 | 1.20 | 2026-12-30 | 決定35（別の店に登録済みのアカウントへの案内）を反映（8章）。 |
+| 1.21 | 2026-12-30 | 決定36（どの店の手続きかを示す）を反映（4.7・4.11・8章）。 |
 
 ## **本書の位置づけ**
 
@@ -375,6 +376,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 
 * **引数**: `name_query`（任意・表示名の部分一致）、`alert_only`（任意・既定false）、`status`（`active` / `deactivated` / `all`、既定 `active`）、`assigned_provider_id`（任意・オーナーのみ。スタッフが指定すると `FORBIDDEN_ACTION`）、`limit`、`cursor`。読み取り専用。
 * **スコープ**: スタッフは自分の担当顧客のみ、オーナーはワークスペース全顧客（基本設計6.1）。
+* **戻り値（全体）**: `workspace_name`（いまつながっている店の名前。結果の文章にも入れる。決定36）、`clients`、`next_cursor`。
 * **戻り値（顧客ごと）**: `client_id`、`display_name`、`assigned_provider`（ID・名前）、`last_recorded_at`、`days_since_last_record`、`alert`（`urgent` / `caution` / `inactive` / `null`）、`latest_alert_summary`（直近7日の最も重い記録の `summary` 先頭100字）、`unconfirmed_notes`（有効な伝言のうち、顧客がまだ確認していない件数。16章）、`status`。退会済み・契約終了の顧客は `deactivated_at`、`deletion_scheduled_at`、`deactivation_reason`、`deactivated_by_role`（`client` / `provider`）を付ける。
 * **アラート判定**: 直近7日に `urgent` → `urgent`、直近7日に `caution` → `caution`、最終記録から `workspaces.inactivity_alert_days` 日以上（記録が一度もない場合は登録日から）→ `inactive`。
 * **並び順**: `urgent` → `caution` → `inactive` → その他。同じ区分内は最終記録が新しい順（`inactive` は古い順）。
@@ -431,7 +433,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 * **引数**: `invite_type`（`client` / `staff`、必須）、`display_name`（必須・50字まで）、`assigned_provider_id`（任意・顧客招待でオーナーのみ指定可。省略時は発行者）、`idempotency_key`。
 * **権限**: `staff` 招待はオーナーのみ（スタッフは `FORBIDDEN_ACTION`）。
 * **トークン**: 32バイトの乱数をBase64URL化。D1にはSHA-256ハッシュのみ保存。有効期限7日・1回限り（基本設計4.4.2）。
-* **戻り値**: `invite_url`（例 `https://<ホスト>/invite/<token>`）、`expires_at`、`display_name`、`invite_type`。URLは発行時に一度だけ返し、再表示はできない（紛失時は再発行。古い招待は期限切れまで有効）。
+* **戻り値**: `invite_url`（例 `https://<ホスト>/invite/<token>`）、`expires_at`、`display_name`、`invite_type`、`workspace_name`（招待する店の名前。結果の文章にも入れ、AIに伝えさせる。決定36）。URLは発行時に一度だけ返し、再表示はできない（紛失時は再発行。古い招待は期限切れまで有効）。
 * 冪等キーで再送された場合も、保存済み結果（同じURL）を返せるよう、`idempotency_keys.result_json` にはURLを含めて保存する（24時間で削除）。
 * `idempotency_key` を省略した場合、10分以内の同じ引数の呼び出しは再送とみなして同じURLを返す。同姓同名の別の人には、AIが別の `idempotency_key` を付ける（ツールの説明に書く）。
 
@@ -533,6 +535,7 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | **招待を受諾できる条件** | 未使用・期限内で、ワークスペースが `active`、顧客の招待なら担当事業者が `active` であること。招待リンクは開いただけでは使用済みにならない。 |
 | **登録済みのLINE / Googleアカウント** | 新しい招待は使えない。退会・契約終了から物理削除まで（30日間）も同じ。1つのアカウントで登録できる店は1つだけ（フェーズ1の制限）。 |
 | **別の店に登録済みのとき（決定35）** | 招待の店と登録済みの店が違えば、登録済みの店の名前を示し、招待リンクを開き直して別のアカウントでログインするよう案内する。顧客が退会・契約終了して30日以内なら、使えるようになる日（物理削除の予定日の翌日）も示す。登録済みの店の名前はログインした本人の画面にだけ出し、招待した店には知らせない。招待は使用済みにしない。 |
+| **店の名前の表示（決定36）** | 招待・健康情報の同意・登録完了の各画面に、登録する店の名前を出す。改訂後の再同意では、登録済みの店の名前を出す。同意文の外に出すので、`CONSENT_VERSION` は変えない。ログインのあいだに招待が使えなくなったら、同意は求めない。 |
 | **停止中のワークスペース** | 顧客も事業者もログインはできる。使えるツールは、顧客側は4.1のとおり。事業者側はどのツールも使えない（4.1）。 |
 
 # **9. 運営者CLI（決定20）**
@@ -710,3 +713,4 @@ CREATE INDEX idx_client_profiles_policy ON client_profiles (guidance_policy_id);
 | 33 | 2026-12-29 | 伝言の確認とアーカイブ | 顧客がカードのボタンかAIへの返事で確認を伝えたときに確認済みとし（表示しただけで確認済みにする案と比べて選択）、次から表示しない。事業者は確認日時と未確認の件数を見られる。詳細は16章。 |
 | 34 | 2026-12-29 | 試用のためのダミー顧客 | 顧客が多い状態を試せるように、運営者CLIでまとめて登録・削除できるようにする。氏名と記録は架空のものを使う。詳細は9章。 |
 | 35 | 2026-12-30 | 別の店に登録済みのアカウントへの案内 | 1つのLINE / Googleアカウントで登録できる店は1つだけとし（フェーズ1の制限）、別の店の招待を開いた人には、登録済みの店の名前と別のアカウントが要ることを画面で伝える。詳細は8章。 |
+| 36 | 2026-12-30 | どの店の手続きかを示す | 試験環境で、つながっている店を取り違えて別の店の招待を作ったため追加。同意・登録完了の画面と、`create_invite`・`list_clients_status` の結果に店の名前を出す。 |
