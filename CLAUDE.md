@@ -33,7 +33,7 @@
 - 体調を記録するかは業種で決まる（`src/domains.ts` の `tracksCondition`）。英会話は記録しない（詳細設計13章）。
 - `src/mcp/handlers.ts`: `createMcpHandler`（`agents/mcp/server`）。`legacy: "stateless"` で旧クライアントもセッションなしで受ける。
 - `src/mcp/client-server.ts` / `provider-server.ts`: ツールの登録先。TODOの順に実装する。ツールが増えたら `src/tools/<ツール名>.ts` に分ける。
-- `src/ui/`: MCP Apps の画面（伝言のカード、詳細設計12章）。外部のライブラリ・通信を使わず（読み込めるのは自分のサーバーが配信するお店のスタンプ画像だけ）、本文は `textContent` で入れる。中身を変えたら URI の版を上げる。
+- `src/ui/`: MCP Apps の画面（伝言のカード、詳細設計12章）。顧客側の表示と、事業者側の登録前の確認で同じ画面を使う。外部のライブラリ・通信を使わず（読み込めるのは自分のサーバーが配信するお店のスタンプ画像だけ）、本文は `textContent` で入れる。中身を変えたら URI の版を上げる。
 - `src/stamps.ts`: 伝言のスタンプ（詳細設計14章）。共通スタンプの絵は `src/ui/direct-notes.html` の `<template>` にあり、足すときは両方に足す。`src/stamp-routes.ts` はお店の画像の登録画面（`list_stamps` が返す10分間のリンクで開く）と配信。
 - `src/data/`: D1のクエリ。事業者側は必ず `provider-data.ts` の `clientScope`（オーナー＝店の全顧客、スタッフ＝担当だけ）を通す。顧客1人を扱うツールは、先に `findClient` で権限を確かめ、以降は返ってきた `ref` だけを使う。
 - 伝言の確認（詳細設計16章）: 確認済み（`confirmed_at` あり）の伝言は顧客に表示しないが、期間中はAIに `confirmed_notes` で渡す。

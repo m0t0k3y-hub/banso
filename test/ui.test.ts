@@ -12,7 +12,7 @@ beforeEach(async () => {
 
 async function rpc<T>(path: string, userId: string, method: string, params: Record<string, unknown> = {}) {
   // resources/read は Mcp-Name ヘッダーに URI が要る（2026-07-28）
-  const res = await mcpModern(path, userId, method, params, typeof params.uri === "string" ? params.uri : undefined);
+  const res = await mcpModern(path, userId, method, params, typeof params.uri === "string" ? params.uri : typeof params.name === "string" ? params.name : undefined);
   expect(res.status).toBe(200);
   return (await res.json()) as { result?: T; error?: { code: number; message: string } };
 }
@@ -52,10 +52,50 @@ describe("伝言の表示画面（MCP Apps、docs/detailed-design.md 12章）", 
     expect(html).not.toMatch(/fetch\(|XMLHttpRequest|WebSocket|<link|<img|src=/);
   });
 
-  it("事業者用の接続には画面がない", async () => {
-    const res = await mcpModern("/mcp/provider", s.ownerId, "resources/read", { uri: DIRECT_NOTES_UI_URI }, DIRECT_NOTES_UI_URI);
-    expect(res.status).toBe(404);
-    expect(await res.text()).not.toContain("<!doctype html>");
+  it("事業者側は set_timed_message だけに、顧客側と同じ画面が結び付いている", async () => {
+    const list = await rpc<{ tools: { name: string; _meta?: { ui?: { resourceUri?: string } } }[] }>("/mcp/provider", s.ownerId, "tools/list");
+    expect(list.result!.tools.filter((t) => t._meta?.ui?.resourceUri).map((t) => [t.name, t._meta!.ui!.resourceUri])).toEqual([
+      ["set_timed_message", DIRECT_NOTES_UI_URI],
+    ]);
+    const read = await rpc<{ contents: { text: string }[] }>("/mcp/provider", s.ownerId, "resources/read", { uri: DIRECT_NOTES_UI_URI });
+    expect(read.result!.contents[0]!.text).toBe(html);
+  });
+
+  describe("事業者側の登録前の確認（決定41）", () => {
+    const UI_CAPS = { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME_TYPE] } } };
+    async function ask(over: Record<string, unknown>, caps: Record<string, unknown>) {
+      const args = {
+        action: "create",
+        client_id: s.clientId,
+        kind: "direct_note",
+        body: "水曜は休みです",
+        valid_until: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+        ...over,
+      };
+      const res = await mcpModern("/mcp/provider", s.ownerId, "tools/call", { name: "set_timed_message", arguments: args }, "set_timed_message", caps);
+      const { result } = (await res.json()) as { result: { content: { text: string }[]; structuredContent: Record<string, any> } };
+      return { text: result.content[0]!.text.split("\n\n{")[0]!, data: result.structuredContent };
+    }
+
+    it("カードを表示できるなら、顧客に届く内容をカードに渡し、本文を書き出させない", async () => {
+      const { text, data } = await ask({ stamp: "cheer" }, UI_CAPS);
+      const briefing = await rpc<{ structuredContent: DailyBriefing }>("/mcp/client", s.clientId, "tools/call", { name: "get_daily_briefing", arguments: {} });
+      expect(data).toMatchObject({
+        status: "confirmation_required",
+        card: { text: "水曜は休みです", stamp: { id: "cheer" }, provider_name: briefing.result!.structuredContent.client.provider_name },
+      });
+      expect(data.preview).toContain("水曜は休みです");
+      expect(text).toContain("まだ実行していません");
+      expect(text).toContain("カードが見えない");
+      expect(text).not.toContain("水曜は休みです");
+    });
+
+    it("表示できない（または分からない）ときと、指導方針のときは、文章で原文を見せる", async () => {
+      expect((await ask({}, {})).text).toContain("水曜は休みです");
+      const guidance = await ask({ kind: "ai_guidance" }, UI_CAPS);
+      expect(guidance.text).toContain("水曜は休みです");
+      expect(guidance.data.card).toBeUndefined();
+    });
   });
 
   describe("伝言が二重に出ないよう、画面を表示できるAIアプリには本文を繰り返させない", () => {

@@ -4,10 +4,11 @@ import html from "./direct-notes.html";
 
 /**
  * 担当事業者からの伝言を原文のまま表示する画面（MCP Apps、docs/detailed-design.md 12章）。
- * get_daily_briefing の結果をこの画面で表示する。対応していないAIアプリでは、結果の文章（引用）で伝える。
+ * 顧客側は get_daily_briefing の結果を、事業者側は set_timed_message の登録前の確認を、同じカードで表示する。
+ * 対応していないAIアプリでは、結果の文章（引用）で伝える。
  * 中身を変えたら URI の版も上げる（AIアプリが画面をキャッシュするため）。
  */
-export const DIRECT_NOTES_UI_URI = "ui://banso/direct-notes-v3.html";
+export const DIRECT_NOTES_UI_URI = "ui://banso/direct-notes-v4.html";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 
 /** 読み込めるのは、お店のスタンプ画像（自分のサーバー）だけ。通信と埋め込みは一切許さない */
