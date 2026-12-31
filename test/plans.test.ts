@@ -117,6 +117,12 @@ describe("計画の計算（docs/detailed-design.md 18章）", () => {
     expect(needsRebuild([act], start, "2027-01-23", "2027-01-24")).toBe(true);
     expect(needsRebuild([act], start, "2027-01-24", "2027-01-25")).toBe(false);
     expect(needsRebuild([], start, start, "2027-01-18")).toBe(true);
+    // 組み直したあとも、そこから14日活動がなければもう一度組み直し待ちになる。遅れて1回行っても戻らない
+    expect(needsRebuild([act], start, "2027-01-24", "2027-02-06")).toBe(false);
+    expect(needsRebuild([act], start, "2027-01-24", "2027-02-07")).toBe(true);
+    expect(needsRebuild([act, "2027-02-06"], start, "2027-01-24", "2027-02-07")).toBe(false);
+    expect(needsRebuild([act, "2027-02-08"], start, "2027-01-24", "2027-02-09")).toBe(true);
+    expect(needsRebuild([act], start, "2027-02-07", "2027-02-08")).toBe(false);
   });
 
   it("週の内容は業種ごとに調べる", () => {

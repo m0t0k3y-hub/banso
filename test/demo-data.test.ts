@@ -43,10 +43,9 @@ describe("ダミー顧客の内容", () => {
     });
     // 既定の30人は同姓同名にしない
     expect(new Set(rows.users.slice(0, 30).map((u) => u.display_name)).size).toBe(30);
-    for (const log of rows.daily_logs) {
-      expect(validateEntryMetrics(domainType, log.category as string, JSON.parse(log.metrics_json as string), "log")).toEqual([]);
-      expect(Date.parse(log.recorded_at as string)).toBeLessThanOrEqual(nowMs);
-    }
+    // 記録は数千件あるので、1件ずつ expect せず、合わないものを集めて調べる（時間切れを防ぐ）
+    expect(rows.daily_logs.flatMap((log) => validateEntryMetrics(domainType, log.category as string, JSON.parse(log.metrics_json as string), "log"))).toEqual([]);
+    expect(rows.daily_logs.filter((log) => !(Date.parse(log.recorded_at as string) <= nowMs))).toEqual([]);
     // 体調を記録しない業種には、不調の記録を作らない
     if (domainType === "english") expect(new Set(rows.daily_logs.map((l) => l.condition_level))).toEqual(new Set(["normal"]));
     // 計画も、ツールで登録するときと同じ検証に通る
@@ -59,26 +58,26 @@ describe("ダミー顧客の内容", () => {
       expect(Date.parse(w.created_at as string)).toBeLessThanOrEqual(nowMs);
     }
     for (const p of rows.plan_pauses) expect(Date.parse(p.paused_at as string)).toBeLessThanOrEqual(nowMs);
-    for (const log of rows.daily_logs) {
+    const refIssues = rows.daily_logs.flatMap((log) => {
       const week = log.plan_week_id === null ? null : weeks.get(log.plan_week_id!)!;
-      const refs = validatePlanRefs(domainType, JSON.parse(log.metrics_json as string), week && (JSON.parse(week.body_json as string) as PlanWeekBody), "log", false);
-      expect(refs).toEqual([]);
-    }
+      return validatePlanRefs(domainType, JSON.parse(log.metrics_json as string), week && (JSON.parse(week.body_json as string) as PlanWeekBody), "log", false);
+    });
+    expect(refIssues).toEqual([]);
     for (const p of rows.programs) expect(validateAttributes(domainType, JSON.parse(p.attributes_json as string))).toEqual([]);
     for (const m of rows.timed_messages) if (m.stamp !== null) expect(isCommonStamp(m.stamp as string)).toBe(true);
     const created = new Map(rows.users.map((u) => [u.id, u.created_at as string]));
-    for (const log of rows.daily_logs) expect(created.get(log.client_id!)! < (log.recorded_at as string)).toBe(true);
+    expect(rows.daily_logs.filter((log) => !(created.get(log.client_id!)! < (log.recorded_at as string)))).toEqual([]);
   });
 });
 
 describe("demo:seed / demo:clear", () => {
   /** 事業者の一覧を最後のページまで読み、ダミー顧客だけを並び順のまま返す */
-  async function listDemo(): Promise<Listed["clients"]> {
+  async function listDemo(limit?: number): Promise<Listed["clients"]> {
     const all: Listed["clients"] = [];
     let cursor: string | null = null;
     do {
       const page: Listed = (
-        await callTool<Listed & Record<string, unknown>>("/mcp/provider", s.ownerId, "list_clients_status", cursor ? { cursor } : {})
+        await callTool<Listed & Record<string, unknown>>("/mcp/provider", s.ownerId, "list_clients_status", { ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}) })
       ).structuredContent;
       all.push(...page.clients);
       cursor = page.next_cursor;
@@ -113,7 +112,7 @@ describe("demo:seed / demo:clear", () => {
     await env.DB.prepare("UPDATE workspaces SET domain_type = ? WHERE id = ?").bind(domainType, s.workspaceId).run();
     await run("demo:seed", s.workspaceId, { count: "100" });
     const expected = Array.from({ length: 100 }, (_, i) => demoPlanScenario(i, domainType) ?? "none").map((x) => (x === "urgent" ? "paused" : x));
-    expect((await listDemo()).map((c) => c.plan_status).sort()).toEqual(expected.sort());
+    expect((await listDemo(100)).map((c) => c.plan_status).sort()).toEqual(expected.sort());
   });
 
   it("消すとダミー顧客だけがいなくなり、作り直せる", async () => {

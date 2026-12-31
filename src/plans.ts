@@ -207,10 +207,12 @@ export function phaseSince(weeks: readonly WeekSpan[], date: string): string | n
  * 長く休んだまま、週の内容を組み直していないか。
  * base は、開始日・いま有効な内容を登録した日・最後に再開した日のうち、いちばん新しい日。
  * activityDates は開始日から今日までの活動日（古い順）。軽い内容を1回行っただけでは解除しない。
+ * 組み直しや再開のあとも、そこから長く活動がなければ、もう一度組み直し待ちにする。
  */
 export function needsRebuild(activityDates: readonly string[], startDate: string, base: string, today: string): boolean {
   const before = activityDates.findLast((d) => d <= base) ?? startDate;
   const points = [before, ...activityDates.filter((d) => d > base && d <= today), today];
+  if (daysBetween(base, points[1]!) >= REST_DAYS) return true;
   return points.some((day, i) => {
     const next = points[i + 1];
     return next !== undefined && daysBetween(day, next) >= REST_DAYS && addDays(day, REST_DAYS) > base;
