@@ -168,7 +168,9 @@ export interface ClientStatusRow extends Deactivated {
   alert_summary: string | null;
   /** 有効な伝言のうち、顧客がまだ確認していない件数 */
   unconfirmed_notes: number;
-  /** 並び順の区分: 0=urgent 1=caution 2=inactive 3=その他 4=退会済み */
+  /** 記録が途切れているか（1 なら未記録）。退会済みでは 0 */
+  inactive: number;
+  /** 並び順の区分: 0=urgent 1=caution 2=計画が停止中・組み直し待ち 3=inactive 4=その他 5=退会済み */
   rank: number;
   /** 区分内の並び順に使う日時（最終記録。なければ登録日時） */
   basis: string;
@@ -183,6 +185,8 @@ export interface ClientStatusQuery {
   alertSinceIso: string;
   /** 最終記録（なければ登録）がこの日時より前なら未記録 */
   inactiveBeforeIso: string;
+  /** 計画が停止中か組み直し待ちの顧客（src/data/plans.ts の planStatuses で求める） */
+  planAttentionIds: readonly string[];
   limit: number;
   after?: { rank: number; basis: string; id: string };
 }
@@ -216,12 +220,12 @@ export async function clientStatusPage(
   }
   const outer: string[] = [];
   const outerBinds: (string | number)[] = [];
-  if (q.alertOnly) outer.push("r.rank <= 2");
+  if (q.alertOnly) outer.push("r.rank <= 3");
   if (q.after) {
     const { rank, basis, id } = q.after;
     outer.push(
       `(r.rank > ? OR (r.rank = ? AND (
-          (r.rank = 2 AND r.basis > ?) OR (r.rank <> 2 AND r.basis < ?) OR (r.basis = ? AND r.id > ?))))`,
+          (r.rank = 3 AND r.basis > ?) OR (r.rank <> 3 AND r.basis < ?) OR (r.basis = ? AND r.id > ?))))`,
     );
     outerBinds.push(rank, rank, basis, basis, basis, id);
   }
@@ -238,16 +242,21 @@ export async function clientStatusPage(
                   ORDER BY l.condition_level = 'urgent' DESC, l.recorded_at DESC, l.id DESC LIMIT 1) AS alert_log_id
            FROM ${scope.from}
           WHERE ${where.join(" AND ")}
-       ), r AS (
-         SELECT s.*, substr(a.summary, 1, 100) AS alert_summary, COALESCE(s.last_recorded_at, s.created_at) AS basis,
-                CASE WHEN s.status <> 'active' THEN 4
-                     WHEN a.condition_level = 'urgent' THEN 0
-                     WHEN a.condition_level = 'caution' THEN 1
-                     WHEN COALESCE(s.last_recorded_at, s.created_at) < ? THEN 2
-                     ELSE 3 END AS rank
+       ), judged AS (
+         SELECT s.*, substr(a.summary, 1, 100) AS alert_summary, a.condition_level, COALESCE(s.last_recorded_at, s.created_at) AS basis,
+                s.status = 'active' AND COALESCE(s.last_recorded_at, s.created_at) < ? AS inactive
            FROM scoped s LEFT JOIN daily_logs a ON a.id = s.alert_log_id
+       ), r AS (
+         SELECT j.*,
+                CASE WHEN j.status <> 'active' THEN 5
+                     WHEN j.condition_level = 'urgent' THEN 0
+                     WHEN j.condition_level = 'caution' THEN 1
+                     WHEN j.id IN (SELECT value FROM json_each(?)) THEN 2
+                     WHEN j.inactive THEN 3
+                     ELSE 4 END AS rank
+           FROM judged j
        )
-       SELECT r.id, r.display_name, r.status, r.last_recorded_at, r.alert_summary, r.rank, r.basis,
+       SELECT r.id, r.display_name, r.status, r.last_recorded_at, r.alert_summary, r.inactive, r.rank, r.basis,
               (SELECT COUNT(*) FROM timed_messages m
                 WHERE m.workspace_id = r.workspace_id AND m.client_id = r.id AND m.kind = 'direct_note'
                   AND m.revoked_at IS NULL AND m.confirmed_at IS NULL AND m.valid_from <= ? AND m.valid_until > ?) AS unconfirmed_notes,
@@ -255,10 +264,10 @@ export async function clientStatusPage(
               p.id AS provider_id, p.display_name AS provider_name
          FROM r JOIN users p ON p.id = r.assigned_provider_id LEFT JOIN users d ON d.id = r.deactivated_by
         ${outer.length ? `WHERE ${outer.join(" AND ")}` : ""}
-        ORDER BY r.rank, CASE WHEN r.rank = 2 THEN r.basis END ASC, CASE WHEN r.rank <> 2 THEN r.basis END DESC, r.id
+        ORDER BY r.rank, CASE WHEN r.rank = 3 THEN r.basis END ASC, CASE WHEN r.rank <> 3 THEN r.basis END DESC, r.id
         LIMIT ?`,
     )
-    .bind(q.alertSinceIso, ...binds, q.inactiveBeforeIso, now, now, ...outerBinds, q.limit + 1)
+    .bind(q.alertSinceIso, ...binds, q.inactiveBeforeIso, JSON.stringify(q.planAttentionIds), now, now, ...outerBinds, q.limit + 1)
     .all<ClientStatusRow>();
   return { rows: results.slice(0, q.limit), hasMore: results.length > q.limit };
 }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { ProviderProps } from "../src/auth/props";
 import { uuidv7 } from "../src/lib/ids";
 import { msToIso } from "../src/lib/time";
+import { loadPlan, planState, planStatuses } from "../src/data/plans";
 import { getClientDetail } from "../src/tools/get_client_detail";
 import { listClientsStatus } from "../src/tools/list_clients_status";
 import { addClient, callTool, mcpModern, type Seed, seed } from "./helpers";
@@ -19,6 +20,7 @@ type ClientRow = {
   days_since_last_record: number | null;
   alert: string | null;
   latest_alert_summary: string | null;
+  plan_status: string | null;
   status: string;
   deletion_scheduled_at?: string;
   deactivation_reason?: string | null;
@@ -252,6 +254,107 @@ describe("list_clients_status（docs/detailed-design.md 4.7）", () => {
     await deactivate(staffClient, 31);
     expect(ids(await list({ status: "all" }))).toEqual([s.clientId]);
     expect(await detail({ client_id: staffClient })).toMatchObject({ error_code: "NOT_FOUND" });
+  });
+});
+
+describe("list_clients_status の計画の状態（docs/detailed-design.md 4.7・18.3、決定42）", () => {
+  /** 計画を直接入れる。日付は店の日付 */
+  async function addPlan(clientId: string, start: string, o: { paused?: string; resumed?: string; weekCreated?: string; ended?: boolean } = {}) {
+    const planId = uuidv7();
+    const created = `${start}T00:00:00Z`;
+    const week = env.DB.prepare(
+      "INSERT INTO plan_weeks (id, plan_id, version, effective_from, phase_no, body_json, changed_by, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+    );
+    const body = JSON.stringify({ sessions_per_week: 2, items: [{ no: 1, name: "スクワット" }] });
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO plans (id, workspace_id, client_id, start_date, created_by, created_at, ended_at, ended_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(planId, s.workspaceId, clientId, start, s.ownerId, created, o.ended ? msToIso(NOW - DAY) : null, o.ended ? s.ownerId : null),
+      env.DB.prepare("INSERT INTO plan_versions (plan_id, version, body_json, changed_by, created_at) VALUES (?, 1, '{}', ?, ?)").bind(planId, s.ownerId, created),
+      week.bind(uuidv7(), planId, 1, start, body, s.ownerId, created),
+      ...(o.weekCreated ? [week.bind(uuidv7(), planId, 2, o.weekCreated, body, s.ownerId, `${o.weekCreated}T00:00:00Z`)] : []),
+      ...(o.paused
+        ? [
+            env.DB.prepare("INSERT INTO plan_pauses (id, plan_id, reason, paused_at, paused_by, resumed_at, resumed_by) VALUES (?, ?, 'provider', ?, ?, ?, ?)")
+              .bind(uuidv7(), planId, `${o.paused}T00:00:00Z`, s.ownerId, o.resumed ? `${o.resumed}T00:00:00Z` : null, o.resumed ? s.ownerId : null),
+          ]
+        : []),
+    ]);
+  }
+  const exercise = (id: string, date: string) => log(id, `${date}T12:00:00+09:00`, { category: "exercise" });
+  const meal = (id: string) => log(id, "2026-12-20T08:00:00+09:00");
+
+  it("体調の区分のすぐ後に停止中・組み直し待ちを並べ、alert_only にも含める。区切っても同じ順になる", async () => {
+    const c: Record<string, string> = {};
+    for (const name of ["urgent停止", "停止", "停止未記録", "組み直し", "開始前", "進行中", "終了", "未記録"]) c[name] = await addClient(s.workspaceId, s.ownerId, name);
+    await env.DB.prepare("UPDATE users SET created_at = ? WHERE workspace_id = ?").bind(msToIso(NOW - 60 * DAY), s.workspaceId).run();
+    await env.DB.prepare("UPDATE users SET created_at = ? WHERE id IN (?, ?)").bind(msToIso(NOW - DAY), s.clientId, staffClient).run();
+    await log(c["urgent停止"]!, "2026-12-19T09:00:00+09:00", { level: "urgent" });
+    for (const name of ["停止", "組み直し", "開始前", "進行中", "終了"]) await meal(c[name]!);
+    await exercise(c["進行中"]!, "2026-12-10");
+    await addPlan(c["urgent停止"]!, "2026-12-14", { paused: "2026-12-19" });
+    await addPlan(c["停止"]!, "2026-12-14", { paused: "2026-12-18" });
+    await addPlan(c["停止未記録"]!, "2026-12-01", { paused: "2026-12-02" });
+    await addPlan(c["組み直し"]!, "2026-12-06");
+    await addPlan(c["開始前"]!, "2026-12-21");
+    await addPlan(c["進行中"]!, "2026-12-01");
+    await addPlan(c["終了"]!, "2026-12-01", { ended: true });
+
+    const all = await list();
+    expect(all.clients.slice(0, 5).map((x) => [x.display_name, x.alert, x.plan_status])).toEqual([
+      ["urgent停止", "urgent", "paused"],
+      ...all.clients.slice(1, 3).map((x) => [x.display_name, null, x.plan_status]),
+      ["停止未記録", "inactive", "paused"],
+      ["未記録", "inactive", "none"],
+    ]);
+    const status = Object.fromEntries(all.clients.map((x) => [x.display_name, x.plan_status]));
+    expect(status).toMatchObject({ 停止: "paused", 組み直し: "rebuild", 開始前: "not_started", 進行中: "active", 終了: "none" });
+    expect(ids(await list({ alert_only: true }))).toEqual(ids(all).slice(0, 5));
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const r = await list({ limit: 1, cursor });
+      seen.push(...ids(r));
+      cursor = r.next_cursor ?? undefined;
+    } while (cursor);
+    expect(seen).toEqual(ids(all));
+
+    // スタッフには担当外の計画を数えず、退会した人は状態を示さない
+    const shop = { domainType: "fitness" as const, timezone: "Asia/Tokyo" };
+    expect((await planStatuses(env.DB, staff, shop, NOW)).size).toBe(0);
+    await deactivate(c["停止"]!, 1);
+    expect((await list({ status: "deactivated" })).clients).toMatchObject([{ client_id: c["停止"], plan_status: null, alert: null }]);
+  });
+
+  it("状態は、カルテの計画（planState）と必ず一致する", async () => {
+    const cases: [string, string[], Parameters<typeof addPlan>[2]?][] = [
+      ["2026-12-06", []], // 14日目
+      ["2026-12-07", []],
+      ["2026-11-30", ["2026-12-06"]],
+      ["2026-11-30", ["2026-12-07"]],
+      ["2026-11-01", ["2026-11-10", "2026-12-19"]], // 1回行っただけでは戻らない
+      ["2026-11-01", ["2026-11-10", "2026-12-19"], { weekCreated: "2026-12-18" }],
+      ["2026-11-01", ["2026-11-20"], { weekCreated: "2026-12-04" }], // 14日目が基準日と同じ
+      ["2026-11-01", ["2026-11-21"], { weekCreated: "2026-12-04" }],
+      ["2026-11-01", ["2026-11-10"], { paused: "2026-11-15", resumed: "2026-12-10" }],
+      ["2026-11-01", ["2026-11-25"], { paused: "2026-11-26", resumed: "2026-12-05" }],
+    ];
+    const shop = { domainType: "fitness" as const, timezone: "Asia/Tokyo" };
+    const clients: string[] = [];
+    for (const [start, dates, options] of cases) {
+      const id = await addClient(s.workspaceId, s.ownerId);
+      clients.push(id);
+      await addPlan(id, start, options);
+      for (const date of dates) await exercise(id, date);
+    }
+    const statuses = await planStatuses(env.DB, owner, shop, NOW);
+    const seen: string[] = [];
+    for (const id of clients) {
+      const ref = { workspace_id: s.workspaceId, user_id: id };
+      const { status } = await planState(env.DB, ref, (await loadPlan(env.DB, ref))!, shop, NOW);
+      expect(statuses.get(id)).toBe(status);
+      seen.push(status);
+    }
+    expect(seen).toEqual(["rebuild", "active", "rebuild", "active", "rebuild", "active", "active", "rebuild", "active", "rebuild"]);
   });
 });
 

@@ -2,6 +2,7 @@ import { consentOf } from "../auth/consent";
 import type { ConditionLevel } from "../domains";
 import { uuidv7 } from "../lib/ids";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
+import type { PlanBody, PlanItem, PlanWeekBody, Weekday } from "../plans";
 import type { DomainType } from "../skills";
 
 /**
@@ -41,6 +42,24 @@ const GIVEN = [
 ];
 export const MAX_DEMO_CLIENTS = 100;
 
+/** 計画の始まり（steady などでは、この日数だけ前から進めている） */
+const PLAN_DAYS = 24;
+/** 2つ目の週の内容が始まるまでの日数 */
+const SECOND_CONTENT_DAYS = 14;
+/** 組み直し待ちの人の、休んでいる日数（src/plans.ts の REST_DAYS より長くする） */
+const REST_FOR_DAYS = 16;
+/** 週の始まりから数えて、運動する日 */
+const TRAINING_DAYS = [0, 2, 4, 5];
+const WEEKDAYS: readonly Weekday[] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+export type PlanScenario = "active" | "paused" | "urgent" | "rebuild" | "not_started";
+/** 15人ごとの、長期の計画の状態（docs/detailed-design.md 9章）。null は計画なし。並びは SCENARIOS と揃える */
+const PLAN_SCENARIOS: readonly (PlanScenario | null)[] = [
+  "active", "active", "paused", "rebuild", null,
+  "active", "urgent", "not_started", null, "active",
+  null, null, null, null, null,
+];
+
 interface Log {
   category: string;
   summary: string;
@@ -57,7 +76,17 @@ interface Goal {
   revised: Record<string, unknown>;
 }
 
+/** 週の内容。grow は、2つ目の内容で変える量（項目の番号 → 変える値） */
+interface DemoPlan {
+  goal: string;
+  constraints: string[];
+  week: PlanWeekBody;
+  grow: Record<number, Partial<PlanItem>>;
+}
+
 interface DomainContent {
+  /** 長期の計画。目標（goals）と同じ順。計画を使えない業種では省く */
+  plans?: { phases: PlanBody["phases"]; activity: string; list: readonly DemoPlan[]; log: (r: Random, items: readonly PlanItem[], light: boolean) => Log };
   goals: readonly Goal[];
   urgent: readonly Log[];
   caution: readonly Log[];
@@ -93,6 +122,66 @@ const CONTENT: Record<DomainType, DomainContent> = {
         revised: { target_kcal: 2250 },
       },
     ],
+    plans: {
+      phases: [
+        { name: "基礎", aim: "フォームと習慣を身につける", target_weeks: 4, min_weeks: 3, advance_condition: "決めた回数を2週続けてできた" },
+        { name: "強化", aim: "重さと回数を少しずつ上げる", target_weeks: 5 },
+        { name: "仕上げ", aim: "一人でも続けられる形にする", target_weeks: 3 },
+      ],
+      activity: "exercise",
+      list: [
+        {
+          goal: "3か月で3kg減量する",
+          constraints: ["食事を抜いて減らさない"],
+          week: {
+            sessions_per_week: 2,
+            items: [{ no: 1, name: "スクワット", sets: 3, reps: 10, weight_kg: 20 }, { no: 2, name: "ラットプルダウン", sets: 3, reps: 10, weight_kg: 15 }, { no: 3, name: "プランク", sets: 3, duration_sec: 30 }],
+            light_menu: "1を重りなしで1セットだけ",
+          },
+          grow: { 1: { weight_kg: 22.5 }, 3: { duration_sec: 40 } },
+        },
+        {
+          goal: "3か月で筋肉を2kg増やす",
+          constraints: ["同じ部位を2日続けて鍛えない"],
+          week: {
+            sessions_per_week: 4,
+            items: [{ no: 1, name: "ベンチプレス", sets: 3, reps: 8, weight_kg: 40, session: 1 }, { no: 2, name: "デッドリフト", sets: 3, reps: 8, weight_kg: 50, session: 2 }, { no: 3, name: "レッグプレス", sets: 3, reps: 10, weight_kg: 80, session: 3 }, { no: 4, name: "ショルダープレス", sets: 3, reps: 10, weight_kg: 20, session: 4 }],
+            light_menu: "その日の種目を1セットだけ",
+          },
+          grow: { 1: { weight_kg: 42.5 }, 3: { reps: 12 } },
+        },
+        {
+          goal: "腰に負担をかけずに、階段を楽に上れるようになる",
+          constraints: ["腰を反らす・ひねる種目はしない", "反動を使わない"],
+          week: {
+            sessions_per_week: 2,
+            items: [{ no: 1, name: "ヒップリフト", sets: 3, reps: 12 }, { no: 2, name: "プランク", sets: 3, duration_sec: 20 }, { no: 3, name: "椅子スクワット", sets: 2, reps: 10, note: "ゆっくり座る" }],
+            light_menu: "1を1セットだけ",
+          },
+          grow: { 2: { duration_sec: 30 }, 3: { sets: 3 } },
+        },
+        {
+          goal: "春のハーフマラソンを完走する",
+          constraints: ["前の週より走る時間を大きく増やさない"],
+          week: {
+            sessions_per_week: 3,
+            items: [{ no: 1, name: "ランニング", duration_min: 30, note: "会話できるペース" }, { no: 2, name: "ランジ", sets: 2, reps: 10 }],
+            light_menu: "20分のウォーキング",
+          },
+          grow: { 1: { duration_min: 35 } },
+        },
+      ],
+      log: (_r, items, light) => {
+        const done = (light ? items.slice(0, 1) : items).map(({ no, note: _note, session: _session, ...item }) => ({ ...item, item_no: no, ...(light && item.sets ? { sets: 1 } : {}) }));
+        const names = done.map((d) => d.name).join("、");
+        return {
+          category: "exercise",
+          summary: light ? `疲れがあったので、${names}だけを軽めに行った。` : `今週の計画の${names}を行った。`,
+          metrics: { exercises: done },
+          hour: 18.5,
+        };
+      },
+    },
     urgent: [
       { category: "condition", summary: "スクワットの途中で右膝に強い痛みが出て中断した。腫れがあり、階段の上り下りがつらいとのこと。", metrics: { body_parts: ["右膝"], pain_level: 8, symptoms: ["腫れ", "強い痛み"] }, level: "urgent", hour: 19.5 },
       { category: "condition", summary: "荷物を持ち上げたときに腰に激しい痛みが走り、前かがみになれない。足に少ししびれがある。", metrics: { body_parts: ["腰"], pain_level: 8, symptoms: ["強い痛み", "しびれ"] }, level: "urgent", hour: 10 },
@@ -159,6 +248,41 @@ const CONTENT: Record<DomainType, DomainContent> = {
       { attributes: { target_cefr: "B2", target_daily_study_min: 45, weaknesses: ["会議での発言", "冠詞"] }, plan: "英語の会議で自分の意見を言えるようにする。毎週1つのテーマで意見を1分話し、録音して見直す。", revised: { weaknesses: ["会議での発言", "数字の聞き取り"] } },
       { attributes: { target_cefr: "A2", target_daily_study_min: 20, weaknesses: ["発音", "基本の文法"] }, plan: "学び直し。中学の文法をひと通り復習し、短い文を声に出して言えるようにする。", revised: { target_cefr: "B1" } },
     ],
+    plans: {
+      phases: [
+        { name: "土台", aim: "毎日英語に触れる習慣をつくる", target_weeks: 4, min_weeks: 3, advance_condition: "決めた量を2週続けてできた" },
+        { name: "発展", aim: "自分の言葉で話す量を増やす", target_weeks: 5 },
+        { name: "仕上げ", aim: "本番に近い形で試す", target_weeks: 3 },
+      ],
+      activity: "study",
+      list: [
+        { goal: "海外旅行で困らない会話ができる", constraints: ["1日の学習は40分まで"] },
+        { goal: "3か月後のTOEICで800点を取る", constraints: ["平日は1日60分まで"] },
+        { goal: "英語の会議で、自分の意見を1分話せる", constraints: ["仕事が忙しい週は量を増やさない"] },
+        { goal: "中学の文法をひと通り復習する", constraints: ["新しい文法は週に1つまで"] },
+      ].map((p) => ({
+        ...p,
+        week: {
+          items: [{ no: 1, name: "単語帳", measure: "range", range: "1〜100番" }, { no: 2, name: "シャドーイング", measure: "times", times: 3 }, { no: 3, name: "多読", measure: "minutes", minutes: 60 }],
+          light_menu: "時間がない日は、音読10分",
+        },
+        grow: { 1: { range: "101〜200番" }, 2: { times: 4 } },
+      })),
+      log: (r, items, light) => {
+        if (light) return { category: "study", summary: "時間がなかったので、音読を10分だけ行った。", metrics: { activity: "speaking", study_min: 10 }, hour: 22 };
+        const item = items[Math.floor(r() * items.length)]!;
+        switch (item.measure) {
+          case "range": {
+            const correct = 12 + Math.floor(r() * 9);
+            return { category: "study", summary: `単語帳（${item.range}）を進め、確認テストは20問中${correct}問正解だった。`, metrics: { activity: "vocabulary", study_min: 20, item_no: item.no, item_done: correct >= 16, correct, questions: 20 }, hour: 8 };
+          }
+          case "times":
+            return { category: "study", summary: `${item.name}を1回行った。`, metrics: { activity: "shadowing", study_min: 15, item_no: item.no }, hour: 21 };
+          default:
+            return { category: "study", summary: `${item.name}で短い読み物を読んだ。`, metrics: { activity: "reading", study_min: 20, item_no: item.no }, hour: 21.5 };
+        }
+      },
+    },
     // 体調は記録しない（docs/detailed-design.md 13章）
     urgent: [],
     caution: [],
@@ -282,17 +406,29 @@ export interface DemoRows {
   users: Row[];
   client_profiles: Row[];
   programs: Row[];
+  plans: Row[];
+  plan_versions: Row[];
+  plan_weeks: Row[];
+  plan_pauses: Row[];
   daily_logs: Row[];
   timed_messages: Row[];
 }
 
 export const demoScenario = (index: number): Scenario => at(SCENARIOS, index);
 
+/** その人の計画の状態。体調を記録しない業種では、要対応で止まることがないので進行中にする */
+export function demoPlanScenario(index: number, domainType: DomainType): PlanScenario | null {
+  const { plans, urgent } = CONTENT[domainType];
+  if (!plans) return null;
+  const scenario = at(PLAN_SCENARIOS, index);
+  return scenario === "urgent" && urgent.length === 0 ? "active" : scenario;
+}
+
 const demoName = (index: number) => `${at(FAMILY, index)} ${at(GIVEN, index + Math.floor(index / FAMILY.length) * 7)}`;
 
 /** ダミー顧客の行を作る。日時は nowMs を基準に決める */
 export function buildDemoRows(input: DemoInput): DemoRows {
-  const rows: DemoRows = { users: [], client_profiles: [], programs: [], daily_logs: [], timed_messages: [] };
+  const rows: DemoRows = { users: [], client_profiles: [], programs: [], plans: [], plan_versions: [], plan_weeks: [], plan_pauses: [], daily_logs: [], timed_messages: [] };
   for (let i = 0; i < input.count; i++) addDemoClient(rows, input, i);
   return rows;
 }
@@ -356,7 +492,9 @@ function addDemoClient(rows: DemoRows, input: DemoInput, i: number): void {
   addProgram(2, goal.attributes, goal.plan, "初回カウンセリング", registeredMs + DAY);
   if (i % 3 === 0) addProgram(3, { ...goal.attributes, ...goal.revised }, goal.plan, "経過を見て目標を見直した", timeOf(lastDay + 9, 11));
 
-  const addLog = (daysAgo: number, log: Log) => {
+  const plan = addDemoPlan(rows, input, { index: i, clientId, providerId, goalIndex, firstDay, timeOf });
+
+  const addLog = (daysAgo: number, log: Log, planned?: { weekId: string; light: boolean }) => {
     // 食事などが毎日ぴったり同じ時刻にならないように、30分までずらす
     const ms = timeOf(daysAgo, log.hour) + Math.floor(r() * 30) * 60_000;
     if (ms > nowMs) return;
@@ -370,14 +508,20 @@ function addDemoClient(rows: DemoRows, input: DemoInput, i: number): void {
       metrics_json: JSON.stringify(log.metrics),
       condition_level: log.level ?? "normal",
       created_at: msToIso(ms),
+      plan_week_id: planned?.weekId ?? null,
+      plan_light: planned?.light ? 1 : 0,
     });
   };
   const base = 52 + Math.floor(r() * 24);
   const frequency = 0.5 + r() * 0.4;
   for (let day = firstDay; day >= lastDay; day--) {
+    const planned = plan?.logOn(day);
+    if (planned) addLog(day, planned.log, planned);
     // 前日は必ず記録し、続けている人が「未記録」に見えないようにする
     if (day !== lastDay && day !== lastDay + 1 && r() > frequency) continue;
-    for (const log of content.day(r, goalIndex, (firstDay - day) / (HISTORY_DAYS - 1), base)) addLog(day, log);
+    for (const log of content.day(r, goalIndex, (firstDay - day) / (HISTORY_DAYS - 1), base)) {
+      if (!plan?.replaces(day, log.category)) addLog(day, log);
+    }
   }
   if (scenario === "urgent" || scenario === "caution") addLog(1 + (i % 2), at(content[scenario], Math.floor(i / 5)));
   // 一覧のアラートには出ない、治まった過去の不調
@@ -407,10 +551,103 @@ function addDemoClient(rows: DemoRows, input: DemoInput, i: number): void {
   if (i % 5 === 0) addMessage("ai_guidance", at(content.guidance, i / 5), null, false);
 }
 
+/**
+ * 長期の計画と、それに沿った記録。日はすべて「何日前か」で数える。
+ * 計画のない人（登録直後の人を含む）では null
+ */
+function addDemoPlan(
+  rows: DemoRows,
+  input: DemoInput,
+  c: { index: number; clientId: string; providerId: string; goalIndex: number; firstDay: number; timeOf: (daysAgo: number, hour: number) => number },
+) {
+  const scenario = demoPlanScenario(c.index, input.domainType);
+  const content = CONTENT[input.domainType].plans;
+  if (!scenario || !content) return null;
+  const { list, phases, activity, log } = content;
+  const source = at(list, c.goalIndex);
+  // ほかの内容が変わらないように、計画には別の乱数を使う
+  const r = random(1000 + c.index);
+  const today = localDate(input.nowMs, input.timezone);
+  const startDay = scenario === "not_started" ? -3 : scenario === "rebuild" ? Math.max(PLAN_DAYS, c.firstDay - 1) : PLAN_DAYS;
+  const startDate = addDays(today, -startDay);
+  // 計画と週の内容は、始まる前の日に登録したことにする
+  const createdDay = Math.max(startDay + 1, 1);
+  const planId = uuidv7(c.timeOf(createdDay, 12));
+  const created = msToIso(c.timeOf(createdDay, 12));
+  const by = { changed_by: c.providerId };
+
+  rows.plans.push({ id: planId, workspace_id: input.workspaceId, client_id: c.clientId, start_date: startDate, created_by: c.providerId, created_at: created });
+  const body: PlanBody = {
+    goal: source.goal,
+    deadline: addDays(startDate, 12 * 7),
+    constraints: source.constraints,
+    review_weekday: WEEKDAYS[new Date(`${startDate}T00:00:00Z`).getUTCDay()]!,
+    phases,
+  };
+  rows.plan_versions.push({ plan_id: planId, version: 1, body_json: JSON.stringify(body), ...by, change_reason: null, created_at: created });
+
+  const weeks: { id: string; from: number; body: PlanWeekBody }[] = [];
+  const addWeek = (from: number, registered: number, week: PlanWeekBody, reason: string | null) => {
+    const ms = c.timeOf(registered, 12);
+    const id = uuidv7(ms);
+    weeks.push({ id, from, body: week });
+    rows.plan_weeks.push({
+      id,
+      plan_id: planId,
+      version: weeks.length,
+      effective_from: addDays(today, -from),
+      phase_no: 1,
+      body_json: JSON.stringify(week),
+      ...by,
+      change_reason: reason,
+      created_at: msToIso(ms),
+    });
+  };
+  addWeek(startDay, createdDay, source.week, null);
+  if (scenario !== "rebuild" && scenario !== "not_started") {
+    const items = source.week.items.map((item) => ({ ...item, ...source.grow[item.no] }));
+    const from = startDay - SECOND_CONTENT_DAYS;
+    addWeek(from, from + 1, { ...source.week, items }, "無理なく続けられているので、少し量を増やした");
+  }
+
+  // 要対応で止まった人は、体調の記録と同じ日に止める
+  const pausedDay = scenario === "urgent" ? 1 + (c.index % 2) : scenario === "paused" ? 2 : null;
+  if (pausedDay !== null) {
+    const urgent = scenario === "urgent";
+    const ms = c.timeOf(pausedDay, urgent ? 21 : 12);
+    rows.plan_pauses.push({ id: uuidv7(ms), plan_id: planId, reason: urgent ? "urgent" : "provider", paused_at: msToIso(ms), paused_by: urgent ? null : c.providerId });
+  }
+
+  const running = (day: number) => day <= startDay && (pausedDay === null || day > pausedDay) && (scenario !== "rebuild" || day >= REST_FOR_DAYS);
+  return {
+    /** 計画に沿った記録に置き換える（または、休んでいて行わない）ので、ふだんの記録を使わない */
+    replaces(day: number, category: string): boolean {
+      if (category !== activity || day > startDay) return false;
+      // 英会話は学習の記録しかないので、停止中は計画と関係のない学習として残す
+      return running(day) || scenario === "rebuild" || input.domainType === "fitness";
+    },
+    logOn(day: number): { log: Log; weekId: string; light: boolean } | null {
+      if (!running(day)) return null;
+      const week = weeks.findLast((w) => w.from >= day)!;
+      const perWeek = week.body.sessions_per_week;
+      let items: readonly PlanItem[] = week.body.items;
+      if (perWeek !== undefined) {
+        const session = TRAINING_DAYS.slice(0, perWeek).indexOf((startDay - day) % 7) + 1;
+        if (session === 0) return null;
+        items = items.filter((item) => item.session === undefined || item.session === session);
+      }
+      // たまに休む。進行中の人が長く休んだように見えない程度にする
+      if (day > 1 && r() < (perWeek === undefined ? 0.35 : 0.1)) return null;
+      const light = r() < 0.15;
+      return { log: log(r, items, light), weekId: week.id, light };
+    },
+  };
+}
+
 /** 行をまとめて登録する文。1回の batch で全件か0件にする */
 export function insertDemoStatements(db: D1Database, rows: DemoRows): D1PreparedStatement[] {
   // 参照される側（users）から順に並べる。表と列の名前はこのファイルの中の値だけで、利用者の入力は入らない
-  return (["users", "client_profiles", "programs", "daily_logs", "timed_messages"] as const).flatMap((table) => {
+  return (["users", "client_profiles", "programs", "plans", "plan_versions", "plan_weeks", "plan_pauses", "daily_logs", "timed_messages"] as const).flatMap((table) => {
     const all = rows[table];
     if (all.length === 0) return [];
     const columns = Object.keys(all[0]!);
@@ -431,7 +668,7 @@ export async function countDemoClients(db: D1Database, workspaceId: string): Pro
   return row!.n;
 }
 
-/** ダミー顧客を物理削除する文。記録・目標・伝言・担当は外部キーの CASCADE で消える */
+/** ダミー顧客を物理削除する文。記録・目標・計画・伝言・担当は外部キーの CASCADE で消える */
 export function deleteDemoStatement(db: D1Database, workspaceId: string): D1PreparedStatement {
   return db.prepare(`DELETE FROM users WHERE workspace_id = ? AND ${DEMO_CLIENT_WHERE}`).bind(workspaceId);
 }

@@ -301,6 +301,7 @@ export const commands: Record<string, Command> = {
           いまの顧客: `${real!.n}人（変更しません）`,
           ダミー顧客: `${count}人`,
           記録: `${rows.daily_logs.length}件`,
+          長期の計画: `${rows.plans.length}人分`,
           担当: providers.map((p) => p.display_name).join("、"),
         }),
         async execute() {
@@ -320,7 +321,7 @@ export const commands: Record<string, Command> = {
       const count = await countDemoClients(env.DB, id);
       if (count === 0) return { output: "ダミー顧客はいません。" };
       return {
-        preview: `${ws.name} のダミー顧客${count}人と、その記録・目標・伝言をすべて消します。ほかの顧客は消しません。`,
+        preview: `${ws.name} のダミー顧客${count}人と、その記録・目標・計画・伝言をすべて消します。ほかの顧客は消しません。`,
         async execute() {
           await deleteDemoStatement(env.DB, id).run();
           return `ダミー顧客を${count}人消しました。`;

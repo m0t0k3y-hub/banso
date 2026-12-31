@@ -1,7 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
-import { type Alert, ALERT_DAYS, clientStatusPage, findProvider, loadProviderContext } from "../data/provider-data";
+import { planStatuses } from "../data/plans";
+import { type Alert, ALERT_DAYS, type ClientStatusRow, clientStatusPage, findProvider, loadProviderContext } from "../data/provider-data";
 import { decodeCursor, encodeCursor } from "../lib/cursor";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
@@ -14,11 +15,10 @@ export const TOOL_NAME = "list_clients_status";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
-const ALERTS: (Alert | null)[] = ["urgent", "caution", "inactive", null, null];
 
 const inputSchema = z.object({
   name_query: z.string().max(50).optional().describe("名前の一部で探す。空白の有無は区別しない。"),
-  alert_only: z.boolean().optional().describe("true なら、注意が必要な顧客（alert が null でない人）だけ返す。既定 false。"),
+  alert_only: z.boolean().optional().describe("true なら、注意が必要な顧客（alert が null でない人と、plan_status が paused か rebuild の人）だけ返す。既定 false。"),
   status: z
     .enum(["active", "deactivated", "all"])
     .optional()
@@ -44,6 +44,8 @@ const outputSchema = z.object({
       latest_alert_summary: z.string().nullable(),
       /** 有効な伝言のうち、本人がまだ確認していない件数 */
       unconfirmed_notes: z.number().int(),
+      /** 長期の計画の状態。none は計画なし。退会済みでは null */
+      plan_status: z.enum(["none", "not_started", "active", "paused", "rebuild"]).nullable(),
       status: z.enum(["active", "deactivated"]),
       ...deactivationSchema,
     }),
@@ -59,9 +61,10 @@ export function registerListClientsStatus(server: McpServer, props: ProviderProp
     {
       title: "顧客の状況一覧",
       description:
-        "担当顧客の状況を、注意が必要な順（urgent → caution → inactive → その他）に返す。" +
+        "担当顧客の状況を、注意が必要な順（urgent → caution → 計画が停止中か組み直し待ち → inactive → その他）に返す。" +
         "「今日気をつける人は？」のような質問や、名前から client_id を調べるときに呼ぶ。" +
         "urgent / caution は直近7日の体調の記録、inactive は記録が途切れていることを表す。" +
+        "plan_status は長期の計画の状態。paused は停止中、rebuild は長い休みのあとで週の内容の組み直しが必要、not_started は開始前、none は計画なし。くわしくは get_client_plan で見る。" +
         "unconfirmed_notes は、有効な伝言のうち顧客がまだ確認していない件数。" +
         "オーナーには店の全顧客、スタッフには自分の担当だけが返る。workspace_name は、いまつながっている店の名前。",
       inputSchema: advertisedInputSchema(inputSchema),
@@ -115,6 +118,8 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
 
   const today = localDate(nowMs, ctx.timezone);
   const dayStart = (offset: number) => msToIso(startOfLocalDayMs(addDays(today, offset), ctx.timezone));
+  const plans = await planStatuses(db, props, ctx, nowMs);
+  const needsAttention = (status: string | undefined | null) => status === "paused" || status === "rebuild";
   const page = await clientStatusPage(
     db,
     props,
@@ -126,6 +131,7 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
       alertSinceIso: dayStart(-(ALERT_DAYS - 1)),
       // 最終記録の日から今日までの日数が inactivity_alert_days 以上
       inactiveBeforeIso: dayStart(-ctx.inactivityAlertDays + 1),
+      planAttentionIds: [...plans].filter(([, status]) => needsAttention(status)).map(([id]) => id),
       limit: args.limit ?? DEFAULT_LIMIT,
       after,
     },
@@ -143,22 +149,30 @@ export async function listClientsStatus(db: D1Database, props: ProviderProps, ar
       days_since_last_record: row.last_recorded_at
         ? Math.max(0, daysBetween(localDate(Date.parse(row.last_recorded_at), ctx.timezone), today))
         : null,
-      alert: ALERTS[row.rank] ?? null,
+      alert: alertOf(row),
       latest_alert_summary: row.alert_summary,
       unconfirmed_notes: row.unconfirmed_notes,
+      plan_status: row.status === "active" ? (plans.get(row.id) ?? "none") : null,
       status: row.status,
       ...deactivationInfo(row),
     })),
     next_cursor: page.hasMore && last ? encodeCursor([last.rank, last.basis, last.id]) : null,
   };
 
-  const alerts = result.clients.filter((c) => c.alert !== null).length;
+  const alerts = result.clients.filter((c) => c.alert !== null || needsAttention(c.plan_status)).length;
   const summary =
     result.clients.length === 0
       ? "条件に合う顧客はいません。"
       : `顧客を${result.clients.length}人返します（注意が必要な人: ${alerts}人）。` +
         (result.next_cursor ? "続きがあります（next_cursor を cursor に渡す）。" : "");
   return toolOk(result, `「${ctx.workspaceName}」の顧客の状況です。${summary}`);
+}
+
+/** 計画の区分に入る人も、記録が途切れていれば inactive を示す */
+function alertOf(row: ClientStatusRow): Alert | null {
+  if (row.rank === 0) return "urgent";
+  if (row.rank === 1) return "caution";
+  return row.inactive ? "inactive" : null;
 }
 
 function daysBetween(from: string, to: string): number {
