@@ -1,6 +1,7 @@
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import {
   ACTIVITY_CATEGORY,
+  type ActivityLog,
   contentAt,
   needsRebuild,
   type PlanBody,
@@ -10,6 +11,7 @@ import {
   type WeekSpan,
 } from "../plans";
 import type { DomainType } from "../skills";
+import { uuidv7 } from "../lib/ids";
 import type { ClientRef } from "./client-data";
 
 /**
@@ -102,6 +104,8 @@ export interface PlanState {
   scheduled: PlanWeekRow | null;
   /** 最後の活動日。開始日より後になければ null */
   last_activity: string | null;
+  /** 開始日から今日までの、運動・学習の記録（古い順） */
+  logs: ActivityLog[];
 }
 
 /** 計画のいまの状態（docs/detailed-design.md 18.3）。判定はここだけで行う */
@@ -113,12 +117,18 @@ export async function planState(
   nowMs: number,
 ): Promise<PlanState> {
   const today = localDate(nowMs, shop.timezone);
-  const dates = await activityDates(db, ref, plan.start_date, today, shop);
+  // 同じ日に前の計画を終えて作り直したとき、前の計画の記録を数えない
+  const ids = new Set(plan.weeks.map((w) => w.id));
+  const logs = (await activityLogs(db, ref, plan.start_date, today, shop)).map((l) =>
+    l.plan_week_id !== null && !ids.has(l.plan_week_id) ? { ...l, plan_week_id: null, plan_light: false } : l,
+  );
+  const dates = [...new Set(logs.map((l) => l.date))];
   const state = {
     today,
     current: contentAt(plan.weeks, today),
     scheduled: scheduledAfter(plan.weeks, today),
     last_activity: dates.at(-1) ?? null,
+    logs,
   };
   if (plan.pause) return { status: "paused", ...state };
   if (today < plan.start_date) return { status: "not_started", ...state };
@@ -130,19 +140,19 @@ export async function planState(
   return { status: needsRebuild(dates, plan.start_date, base, today) ? "rebuild" : "active", ...state };
 }
 
-/** 開始日から今日までの、運動・学習の記録がある日（古い順・重複なし） */
-async function activityDates(
+/** 開始日から今日までの、運動・学習の記録（古い順） */
+async function activityLogs(
   db: D1Database,
   ref: ClientRef,
   startDate: string,
   today: string,
   shop: { domainType: DomainType; timezone: string },
-): Promise<string[]> {
+): Promise<ActivityLog[]> {
   const { results } = await db
     .prepare(
-      `SELECT recorded_at FROM daily_logs
+      `SELECT recorded_at, plan_week_id, plan_light, metrics_json FROM daily_logs
         WHERE workspace_id = ? AND client_id = ? AND category = ? AND recorded_at >= ? AND recorded_at < ?
-        ORDER BY recorded_at`,
+        ORDER BY recorded_at, id`,
     )
     .bind(
       ref.workspace_id,
@@ -151,8 +161,13 @@ async function activityDates(
       msToIso(startOfLocalDayMs(startDate, shop.timezone)),
       msToIso(startOfLocalDayMs(addDays(today, 1), shop.timezone)),
     )
-    .all<{ recorded_at: string }>();
-  return [...new Set(results.map((r) => localDate(Date.parse(r.recorded_at), shop.timezone)))];
+    .all<{ recorded_at: string; plan_week_id: string | null; plan_light: number; metrics_json: string | null }>();
+  return results.map((r) => ({
+    date: localDate(Date.parse(r.recorded_at), shop.timezone),
+    plan_week_id: r.plan_week_id,
+    plan_light: r.plan_light === 1,
+    metrics: r.metrics_json ? (JSON.parse(r.metrics_json) as Record<string, unknown>) : null,
+  }));
 }
 
 export interface PlanVersionRow {
@@ -199,6 +214,21 @@ export async function conditionLogs(
     .bind(ref.workspace_id, ref.user_id, since.iso, ...levels)
     .all<ConditionLog>();
   return results;
+}
+
+/**
+ * 要対応の記録で、有効な計画を自動で止める文（docs/detailed-design.md 18.5）。記録と同じ batch に入れる。
+ * 計画がないか、すでに停止中なら何もしない。
+ */
+export function pauseForUrgent(db: D1Database, ref: ClientRef, nowMs: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO plan_pauses (id, plan_id, reason, paused_at)
+       SELECT ?, p.id, 'urgent', ? FROM plans p
+        WHERE p.workspace_id = ? AND p.client_id = ? AND p.ended_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM plan_pauses s WHERE s.plan_id = p.id AND s.resumed_at IS NULL)`,
+    )
+    .bind(uuidv7(nowMs), msToIso(nowMs), ref.workspace_id, ref.user_id);
 }
 
 export function insertPlanVersion(

@@ -9,7 +9,11 @@
         "activity": {
           "enum": ["vocabulary", "grammar", "listening", "speaking", "reading", "writing", "shadowing", "other"]
         },
-        "words_learned": { "type": "number", "minimum": 0, "maximum": 1000, "x-daily-sum": true }
+        "words_learned": { "type": "number", "minimum": 0, "maximum": 1000, "x-daily-sum": true },
+        "item_no": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "item_done": { "type": "boolean" },
+        "correct": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "questions": { "type": "integer", "minimum": 0, "maximum": 1000 }
       }
     }
   }

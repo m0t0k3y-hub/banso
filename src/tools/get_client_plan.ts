@@ -1,22 +1,32 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ProviderProps } from "../auth/props";
-import { loadPlan, type PlanWeekRow, planState, planVersions } from "../data/plans";
+import { loadPlan, type Plan, type PlanState, type PlanWeekRow, planState, planVersions } from "../data/plans";
 import { findClient, loadProviderContext } from "../data/provider-data";
-import { localDate } from "../lib/time";
+import { addDays, localDate } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolOk } from "../lib/tool-result";
-import { dateLabel, daysBetween, phaseSince, REST_DAYS, weekNumber } from "../plans";
+import { contentAt, dateLabel, daysBetween, phaseSince, REST_DAYS, weekNumber, weekProgress, weekStart } from "../plans";
+import type { DomainType } from "../skills";
 import { clientNotFound, providerUnavailable } from "./provider-common";
 
 /** docs/detailed-design.md 4.20 */
 export const TOOL_NAME = "get_client_plan";
 
 const HISTORY_VERSIONS = 5;
+const DEFAULT_WEEKS = 4;
+const MAX_WEEKS = 12;
 
 const inputSchema = z.object({
   client_id: z.uuid().describe("顧客のID。list_clients_status の client_id。"),
+  weeks: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_WEEKS)
+    .optional()
+    .describe(`progress でさかのぼる週数。既定${DEFAULT_WEEKS}、最大${MAX_WEEKS}。今週の分は、これとは別に必ず返す。`),
 });
 
 const weekContent = z.object({
@@ -27,6 +37,31 @@ const weekContent = z.object({
   changed_by: z.string(),
   change_reason: z.string().nullable(),
   created_at: z.string(),
+});
+
+const progressWeek = z.object({
+  week_no: z.number().int(),
+  from: z.string(),
+  to: z.string(),
+  phase_no: z.number().int(),
+  /** 予定。週の途中で変えたときは、最後に有効だった内容 */
+  planned: z.record(z.string(), z.unknown()),
+  /** 計画に沿って運動した日数（軽めの日を除く）と目標。english は項目ごとに数えるので null */
+  done: z.number().nullable(),
+  target: z.number().nullable(),
+  /** 軽めに行った数。fitness は日数、english は件数 */
+  light: z.number().int(),
+  /** 計画の番号が付いていない運動・学習の記録の件数 */
+  unlinked: z.number().int(),
+  items: z.array(
+    z.object({
+      no: z.number().int(),
+      name: z.string(),
+      done: z.number(),
+      target: z.number().nullable(),
+      last: z.object({ date: z.string(), light: z.boolean(), actual: z.record(z.string(), z.unknown()) }).nullable(),
+    }),
+  ),
 });
 
 const outputSchema = z.object({
@@ -53,6 +88,8 @@ const outputSchema = z.object({
   current_week: weekContent.nullable(),
   /** これから始まる内容 */
   scheduled_week: weekContent.nullable(),
+  /** 週ごとの予定と結果。今週が先頭 */
+  progress: z.array(progressWeek),
   pause: z.object({ reason: z.enum(["urgent", "provider"]), paused_at: z.string(), paused_by: z.string().nullable() }).nullable(),
   /** 最後に運動・学習を記録した日と、そこからの日数。開始日から記録がなければ null */
   last_activity: z.string().nullable(),
@@ -70,7 +107,9 @@ export function registerGetClientPlan(server: McpServer, props: ProviderProps, d
     {
       title: "長期の計画の確認",
       description:
-        "顧客1人の長期の計画（ゴール・期・動かせない条件）、いまの週の内容、これから始まる内容、停止の状況を返す。" +
+        "顧客1人の長期の計画（ゴール・期・動かせない条件）、いまの週の内容、これから始まる内容、停止の状況、週ごとの予定と結果（progress）を返す。" +
+        "progress の done は、fitness は行った日数、english は項目ごとに times=回数・minutes=分・range=終えたら1。last はその項目の最後の記録。" +
+        "unlinked は計画の番号が付いていない記録の件数で、「できなかった」という意味ではない。" +
         "計画や週の内容を変える前に必ず呼ぶ。計画がなければ status は none。" +
         "paused は停止中（reason が urgent なら要対応の記録で自動停止）、" +
         `rebuild は${REST_DAYS}日以上の休みのあとで、週の内容の組み直しを待っている状態。`,
@@ -108,6 +147,7 @@ export async function getClientPlan(
       plan: null,
       current_week: null,
       scheduled_week: null,
+      progress: [],
       pause: null,
       last_activity: null,
       rest_days: null,
@@ -137,6 +177,7 @@ export async function getClientPlan(
     },
     current_week: current && weekOutput(current),
     scheduled_week: state.scheduled && weekOutput(state.scheduled),
+    progress: progressOf(ctx.domainType, plan, state, args.weeks ?? DEFAULT_WEEKS),
     pause: plan.pause && { reason: plan.pause.reason, paused_at: plan.pause.paused_at, paused_by: plan.pause.paused_by },
     last_activity: state.last_activity,
     rest_days: state.last_activity === null ? null : daysBetween(state.last_activity, today),
@@ -157,7 +198,36 @@ export async function getClientPlan(
   if (state.status === "rebuild") {
     lines.push(`${REST_DAYS}日以上の休みがありました。休む前の量のまま再開させず、set_plan_week（starts: now）で週の内容を組み直してください。`);
   }
+  const [thisWeek] = result.progress;
+  if (thisWeek && thisWeek.done !== null) {
+    lines.push(`今週は${thisWeek.target}回のうち${thisWeek.done}回${thisWeek.light > 0 ? `（ほかに軽めが${thisWeek.light}回）` : ""}です。`);
+  }
   return toolOk(result, lines.join("\n"));
+}
+
+/** 今週から、開始日か back 週前までさかのぼる */
+function progressOf(domain: DomainType, plan: Plan, state: PlanState, back: number): Output["progress"] {
+  const weekday = plan.body.review_weekday;
+  const thisWeek = weekStart(state.today, weekday);
+  const out: Output["progress"] = [];
+  for (let i = 0; i <= back; i++) {
+    const start = addDays(thisWeek, -7 * i);
+    const to = addDays(start, 6);
+    if (to < plan.start_date) break;
+    // 今週は、予定だけで始まっていない内容を使わない
+    const content = contentAt(plan.weeks, to < state.today ? to : state.today);
+    if (!content) break;
+    const logs = state.logs.filter((l) => l.date >= start && l.date <= to);
+    out.push({
+      week_no: weekNumber(plan.start_date, start < plan.start_date ? plan.start_date : start, weekday),
+      from: start < plan.start_date ? plan.start_date : start,
+      to,
+      phase_no: content.phase_no,
+      planned: { ...content.body },
+      ...weekProgress(domain, content, logs),
+    });
+  }
+  return out;
 }
 
 function weekOutput(row: PlanWeekRow): z.infer<typeof weekContent> {

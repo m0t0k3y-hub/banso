@@ -7,7 +7,7 @@ import { isCalendarDate } from "./time";
  */
 
 export interface JsonSchema {
-  type?: "object" | "array" | "string" | "number" | "integer";
+  type?: "object" | "array" | "string" | "number" | "integer" | "boolean";
   enum?: readonly (string | number)[];
   properties?: Record<string, JsonSchema>;
   required?: readonly string[];
@@ -160,6 +160,9 @@ function validate(schema: JsonSchema, value: unknown, path: string, issues: Sche
       }
       return;
     }
+    case "boolean":
+      if (typeof value !== "boolean") issues.push({ path, message: "true か false にしてください" });
+      return;
     case undefined:
       return;
   }

@@ -104,6 +104,8 @@ const outputSchema = z.object({
       summary: z.string(),
       condition_level: conditionLevel,
       metrics: z.record(z.string(), z.unknown()).nullable(),
+      /** 長期の計画を軽めに行った記録か */
+      plan_light: z.boolean(),
       created_at: z.string(),
     }),
   ),

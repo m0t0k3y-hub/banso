@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { ClientProps } from "../auth/props";
 import { loadClientContext, metricsBetween } from "../data/client-data";
+import { loadPlan, pauseForUrgent, planState } from "../data/plans";
 import { ALERT_DAYS } from "../data/provider-data";
 import { categoriesOf, sumDailyTotals, tracksCondition, validateEntryMetrics } from "../domains";
 import { uuidv7 } from "../lib/ids";
@@ -16,6 +17,7 @@ import { addDays, localDate, msToIso, parseClientDateTime, startOfLocalDayMs } f
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
+import { ACTIVITY_CATEGORY, contentAt, itemRefs, validatePlanRefs } from "../plans";
 import { queueUrgentNotices, sendUrgentNoticesSoon } from "../urgent-notices";
 
 /** docs/detailed-design.md 4.3 */
@@ -27,6 +29,9 @@ const MAX_PAST_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const URGENT_FOLLOW_UP =
   "urgent の記録があります。get_contact_guide を呼び、担当事業者への連絡を案内してください。医療が必要と思われる場合は受診を先に勧めてください。";
+
+/** 計画が止まっているとき、urgent の案内に足す。通知のことには触れない */
+export const PLAN_PAUSED_FOLLOW_UP = "運動の計画は、担当者が再開するまで止まっています。計画のメニューを勧めないでください。";
 
 /** 体調を記録しない業種で urgent が届いたとき。記録はしないが、受診の案内は落とさない */
 export const URGENT_NOT_RECORDED =
@@ -54,6 +59,10 @@ const entrySchema = z.object({
   condition_level: z
     .enum(["normal", "caution", "urgent"])
     .describe("体調レベル。normal=問題なし、caution=軽い痛みや不調、urgent=強い痛み・腫れ・ケガなど要対応。この記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない。詳しい基準は業種層SKILLに従い、その内容の中で迷ったら重いほうを選ぶ。体調を記録しない業種（english）では常に normal。"),
+  plan_light: z
+    .boolean()
+    .optional()
+    .describe("長期の計画（get_daily_briefing の plan）を、light_menu などで軽めに行ったら true。運動・学習の記録だけに使う。省略時は false。"),
 });
 
 /** 厳密な引数スキーマ。SDK には advertisedInputSchema で広げて渡し、ツールの中でこれで検証する。 */
@@ -79,6 +88,7 @@ export function registerRecordDailyActivity(server: McpServer, props: ClientProp
       title: "日々の記録",
       description:
         "食事・運動・学習・ホームケア・体調などを記録する。summary には会話の要約を必ず書く。" +
+        "長期の計画の項目を行ったら、その番号（plan.week.items の no）を metrics の item_no に入れる。" +
         "写真はサーバーに送らず、読み取った内容をテキストと数値で渡す。" +
         "結果に follow_up があれば、その指示に従うこと。",
       inputSchema: advertisedInputSchema(inputSchema),
@@ -113,6 +123,13 @@ export async function recordDailyActivity(
   if (stored) return toolOk(stored, savedMessage(stored));
 
   const recordsCondition = tracksCondition(ctx.domainType);
+  const activity = ACTIVITY_CATEGORY[ctx.domainType];
+  const urgent = recordsCondition && args.entries.some((e) => e.condition_level === "urgent");
+  const usesPlan = args.entries.some((e) => e.plan_light || itemRefs(ctx.domainType, e.metrics).length > 0);
+  const plan = urgent || usesPlan ? await loadPlan(db, props) : null;
+  // 停止中などで内容を渡していないときは、エラーの文章からも内容を伝えない
+  const hidesItems = usesPlan && plan !== null && (await planState(db, props, plan, ctx, nowMs)).status !== "active";
+
   // すべての記録を検証してから保存する（1件でも不適合なら0件）
   const issues: SchemaIssue[] = [];
   const rows = args.entries.map((entry, i) => {
@@ -130,8 +147,22 @@ export async function recordDailyActivity(
         recordedMs = parsed;
       }
     }
-    issues.push(...validateEntryMetrics(ctx.domainType, entry.category, entry.metrics, prefix));
-    return { id: uuidv7(nowMs), recordedAt: msToIso(recordedMs), entry };
+    const metricIssues = validateEntryMetrics(ctx.domainType, entry.category, entry.metrics, prefix);
+    issues.push(...metricIssues);
+
+    // 出来事の日に有効だった週の内容と結びつける。どの内容かは、引数では受け取らない
+    let planWeekId: string | null = null;
+    if (metricIssues.length === 0 && entry.category === activity) {
+      const week = plan && contentAt(plan.weeks, localDate(recordedMs, ctx.timezone));
+      issues.push(...validatePlanRefs(ctx.domainType, entry.metrics, week?.body ?? null, `${prefix}.metrics`, hidesItems));
+      if (entry.plan_light && !week) {
+        issues.push({ path: `${prefix}.plan_light`, message: "その日の長期の計画がありません。plan_light を外せば記録できます" });
+      }
+      if (week && (entry.plan_light || itemRefs(ctx.domainType, entry.metrics).length > 0)) planWeekId = week.id;
+    } else if (entry.plan_light && entry.category !== activity) {
+      issues.push({ path: `${prefix}.plan_light`, message: "運動・学習の記録だけに使えます" });
+    }
+    return { id: uuidv7(nowMs), recordedAt: msToIso(recordedMs), entry, planWeekId };
   });
 
   if (issues.length > 0) {
@@ -160,16 +191,21 @@ export async function recordDailyActivity(
     saved: rows.map((r) => ({ id: r.id, category: r.entry.category, recorded_at: r.recordedAt })),
     today_totals: sumDailyTotals(ctx.domainType, [...existing, ...added]),
   };
-  if (args.entries.some((e) => e.condition_level === "urgent")) {
-    result.follow_up = recordsCondition ? URGENT_FOLLOW_UP : URGENT_NOT_RECORDED;
+  // 事業者の一覧で「要対応」になる期間の記録だけ、知らせて計画を止める（docs/detailed-design.md 17章・18.5）
+  const alertSince = msToIso(startOfLocalDayMs(addDays(today, -(ALERT_DAYS - 1)), ctx.timezone));
+  const notify = urgent && rows.some((r) => r.entry.condition_level === "urgent" && r.recordedAt >= alertSince);
+  if (urgent) {
+    result.follow_up = plan && (notify || plan.pause) ? `${URGENT_FOLLOW_UP}${PLAN_PAUSED_FOLLOW_UP}` : URGENT_FOLLOW_UP;
+  } else if (args.entries.some((e) => e.condition_level === "urgent")) {
+    result.follow_up = URGENT_NOT_RECORDED;
   }
 
   const created = msToIso(nowMs);
   const inserts = rows.map((r) =>
     db
       .prepare(
-        `INSERT INTO daily_logs (id, workspace_id, client_id, recorded_at, category, summary, metrics_json, condition_level, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO daily_logs (id, workspace_id, client_id, recorded_at, category, summary, metrics_json, condition_level, plan_week_id, plan_light, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         r.id,
@@ -180,15 +216,13 @@ export async function recordDailyActivity(
         r.entry.summary,
         r.entry.metrics === undefined ? null : JSON.stringify(r.entry.metrics),
         recordsCondition ? r.entry.condition_level : "normal",
+        r.planWeekId,
+        r.entry.plan_light ? 1 : 0,
         created,
       ),
   );
 
-  // 事業者の一覧で「要対応」になる期間の記録だけを知らせる（docs/detailed-design.md 17章）
-  const alertSince = msToIso(startOfLocalDayMs(addDays(today, -(ALERT_DAYS - 1)), ctx.timezone));
-  const notify =
-    recordsCondition && rows.some((r) => r.entry.condition_level === "urgent" && r.recordedAt >= alertSince);
-  const notices = notify ? [queueUrgentNotices(db, props, nowMs)] : [];
+  const notices = notify ? [queueUrgentNotices(db, props, nowMs), pauseForUrgent(db, props, nowMs)] : [];
 
   try {
     await db.batch([...inserts, ...notices, ...storeStatements(db, key, props.user_id, TOOL_NAME, result, nowMs)]);

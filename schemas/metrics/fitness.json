@@ -29,7 +29,9 @@
               "sets": { "type": "number", "minimum": 1, "maximum": 50 },
               "reps": { "type": "number", "minimum": 1, "maximum": 1000 },
               "weight_kg": { "type": "number", "minimum": 0, "maximum": 500 },
-              "duration_min": { "type": "number", "minimum": 0, "maximum": 600 }
+              "duration_min": { "type": "number", "minimum": 0, "maximum": 600 },
+              "duration_sec": { "type": "integer", "minimum": 1, "maximum": 3600 },
+              "item_no": { "type": "integer", "minimum": 1, "maximum": 20 }
             }
           }
         },

@@ -223,6 +223,8 @@ export async function metricsBetween(
 }
 
 export interface FullLogRow extends LogRow {
+  /** 長期の計画を軽めに行った記録か */
+  plan_light: boolean;
   created_at: string;
 }
 
@@ -263,16 +265,17 @@ export async function logsPage(
   binds.push(q.limit + 1);
   const { results } = await db
     .prepare(
-      `SELECT id, recorded_at, category, summary, condition_level, metrics_json, created_at
+      `SELECT id, recorded_at, category, summary, condition_level, metrics_json, plan_light, created_at
          FROM daily_logs
         WHERE ${where.join(" AND ")}
         ORDER BY recorded_at DESC, id DESC
         LIMIT ?`,
     )
     .bind(...binds)
-    .all<Omit<FullLogRow, "metrics"> & { metrics_json: string | null }>();
-  const rows = results.slice(0, q.limit).map(({ metrics_json, ...rest }) => ({
+    .all<Omit<FullLogRow, "metrics" | "plan_light"> & { metrics_json: string | null; plan_light: number }>();
+  const rows = results.slice(0, q.limit).map(({ metrics_json, plan_light, ...rest }) => ({
     ...rest,
+    plan_light: plan_light === 1,
     metrics: metrics_json ? (JSON.parse(metrics_json) as Record<string, unknown>) : null,
   }));
   return { rows, hasMore: results.length > q.limit };
