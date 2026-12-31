@@ -40,7 +40,7 @@
 - `src/data/guidance-policies.ts`: お店の指導方針の型（詳細設計15章）。顧客に使う型は必ず `effectivePolicy`（選んだ型、なければ標準）で決める。
 - `src/plans.ts` / `src/data/plans.ts`: 長期の計画（詳細設計18章）。週の数え方と状態（停止・組み直し待ちなど）の計算はここだけに置く。週の内容のスキーマは `schemas/plan-weeks/`。顧客に渡す形は `src/tools/client-plan.ts` だけで作る（期の週数・進む条件・変更の理由は渡さず、進行中でなければ週の内容も渡さない）。
 - `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
-- `src/ops/demo-data.ts`: 試用のためのダミー顧客（`demo:seed` / `demo:clear`）。`metrics` / `attributes` のスキーマや顧客まわりのテーブルを変えたら、ここも合わせる（テストで検査）。
+- `src/ops/demo-data.ts`: 試用のためのダミー顧客（`demo:seed` / `demo:clear`）。`metrics` / `attributes` / 週の内容のスキーマや顧客まわりのテーブルを変えたら、ここも合わせる（テストで検査）。
 - `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
 - `src/cron.ts`: 1時間ごとの掃除と、退会30日後の物理削除。`users` を参照する列を足すときは、削除の順番（CASCADE か、先に消すか）もここで決める。
 - `src/lib/monitor.ts` / `src/alerts.ts`: 監視と運営者へのメール通知。件数を D1 の `ops_counters` に1時間単位で数え、Cron が条件を超えたものだけ送る。メールと件数には、利用者や店を表す情報を入れない。
@@ -65,6 +65,6 @@
 
 全21ツール（顧客側6・事業者側15）は実装済み。
 
-長期の計画は、事業者側と顧客側ができている。次は `list_clients_status` への表示とダミー顧客（`docs/long-term-plan-design.md` 6.6・9章）。
+長期の計画の1段階目はできている。次は2段階目（`docs/long-term-plan-design.md` 9章の「2段階目に送るもの」）。顧客の振り返りは、同意文の専門家確認のあとに作る。
 
 フェーズ1の実装は一通り済み。公開前に、同意文の専門家確認、本番の設定（`README.md`「デプロイ前の設定」）、実機での LINE / Google ログイン確認が要る。

@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { validateAttributes, validateEntryMetrics } from "../src/domains";
 import { prepareCommand } from "../src/ops/commands";
-import { buildDemoRows, demoScenario } from "../src/ops/demo-data";
+import { buildDemoRows, demoPlanScenario, demoScenario } from "../src/ops/demo-data";
+import { type PlanBody, type PlanWeekBody, supportsPlans, validatePlanBody, validatePlanRefs, validatePlanWeek } from "../src/plans";
 import type { DomainType } from "../src/skills";
 import { isCommonStamp } from "../src/stamps";
 import { callTool, type Seed, seed } from "./helpers";
@@ -16,7 +17,7 @@ const count = async (table: string, workspaceId: string) =>
   (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE workspace_id = ?`).bind(workspaceId).first<{ n: number }>())!.n;
 
 interface Listed {
-  clients: { client_id: string; display_name: string; alert: string | null; last_recorded_at: string | null }[];
+  clients: { client_id: string; display_name: string; alert: string | null; last_recorded_at: string | null; plan_status: string | null }[];
   next_cursor: string | null;
 }
 
@@ -48,6 +49,21 @@ describe("ダミー顧客の内容", () => {
     }
     // 体調を記録しない業種には、不調の記録を作らない
     if (domainType === "english") expect(new Set(rows.daily_logs.map((l) => l.condition_level))).toEqual(new Set(["normal"]));
+    // 計画も、ツールで登録するときと同じ検証に通る
+    expect(rows.plans.length > 0).toBe(supportsPlans(domainType));
+    const starts = new Map(rows.plans.map((p) => [p.id, p.start_date as string]));
+    for (const v of rows.plan_versions) expect(validatePlanBody(JSON.parse(v.body_json as string) as PlanBody, starts.get(v.plan_id!)!)).toEqual([]);
+    const weeks = new Map(rows.plan_weeks.map((w) => [w.id, w]));
+    for (const w of rows.plan_weeks) {
+      expect(validatePlanWeek(domainType, JSON.parse(w.body_json as string), "week")).toEqual([]);
+      expect(Date.parse(w.created_at as string)).toBeLessThanOrEqual(nowMs);
+    }
+    for (const p of rows.plan_pauses) expect(Date.parse(p.paused_at as string)).toBeLessThanOrEqual(nowMs);
+    for (const log of rows.daily_logs) {
+      const week = log.plan_week_id === null ? null : weeks.get(log.plan_week_id!)!;
+      const refs = validatePlanRefs(domainType, JSON.parse(log.metrics_json as string), week && (JSON.parse(week.body_json as string) as PlanWeekBody), "log", false);
+      expect(refs).toEqual([]);
+    }
     for (const p of rows.programs) expect(validateAttributes(domainType, JSON.parse(p.attributes_json as string))).toEqual([]);
     for (const m of rows.timed_messages) if (m.stamp !== null) expect(isCommonStamp(m.stamp as string)).toBe(true);
     const created = new Map(rows.users.map((u) => [u.id, u.created_at as string]));
@@ -56,8 +72,8 @@ describe("ダミー顧客の内容", () => {
 });
 
 describe("demo:seed / demo:clear", () => {
-  it("30人が、想定した注意の区分で事業者の一覧に並ぶ", async () => {
-    await run("demo:seed", s.workspaceId);
+  /** 事業者の一覧を最後のページまで読み、ダミー顧客だけを並び順のまま返す */
+  async function listDemo(): Promise<Listed["clients"]> {
     const all: Listed["clients"] = [];
     let cursor: string | null = null;
     do {
@@ -67,16 +83,37 @@ describe("demo:seed / demo:clear", () => {
       all.push(...page.clients);
       cursor = page.next_cursor;
     } while (cursor);
-    const demo = all.filter((c) => c.client_id !== s.clientId);
+    return all.filter((c) => c.client_id !== s.clientId);
+  }
+
+  it("30人が、想定した注意の区分で事業者の一覧に並ぶ", async () => {
+    await run("demo:seed", s.workspaceId);
+    const demo = await listDemo();
     expect(demo).toHaveLength(30);
     const tally = (values: (string | null)[]) => Object.fromEntries([...new Set(values)].sort().map((v) => [v, values.filter((x) => x === v).length]));
     expect(tally(demo.map((c) => c.alert))).toEqual({ urgent: 2, caution: 4, inactive: 4, null: 20 });
     expect(demo.filter((c) => c.last_recorded_at === null)).toHaveLength(2);
 
+    expect(tally(demo.map((c) => c.plan_status))).toEqual({ active: 8, none: 14, not_started: 2, paused: 4, rebuild: 2 });
+    // 停止中・組み直し待ちは、体調の区分のすぐ後に並ぶ
+    expect(demo.slice(0, 10).map((c) => [c.alert, c.plan_status])).toEqual([
+      ["urgent", "paused"], ["urgent", "paused"],
+      ...demo.slice(2, 6).map((c) => ["caution", c.plan_status]),
+      ...demo.slice(6, 10).map((c) => [c.alert, c.plan_status === "rebuild" ? "rebuild" : "paused"]),
+    ]);
+    expect(tally(demo.slice(6, 10).map((c) => c.plan_status))).toEqual({ paused: 2, rebuild: 2 });
+
     const detail = await callTool("/mcp/provider", s.ownerId, "get_client_detail", { client_id: demo[0]!.client_id });
     expect(detail.isError).toBeFalsy();
     expect(detail.structuredContent).toMatchObject({ program: { current: { version: expect.any(Number) } } });
     expect((detail.structuredContent.trends as unknown[]).length).toBeGreaterThan(5);
+  });
+
+  it.each(["fitness", "english"] as const)("%s: 100人いても、計画が想定した状態になる", async (domainType) => {
+    await env.DB.prepare("UPDATE workspaces SET domain_type = ? WHERE id = ?").bind(domainType, s.workspaceId).run();
+    await run("demo:seed", s.workspaceId, { count: "100" });
+    const expected = Array.from({ length: 100 }, (_, i) => demoPlanScenario(i, domainType) ?? "none").map((x) => (x === "urgent" ? "paused" : x));
+    expect((await listDemo()).map((c) => c.plan_status).sort()).toEqual(expected.sort());
   });
 
   it("消すとダミー顧客だけがいなくなり、作り直せる", async () => {
@@ -87,7 +124,7 @@ describe("demo:seed / demo:clear", () => {
     expect(await run("demo:clear", s.workspaceId)).toContain("15人");
     expect(await count("users", s.workspaceId)).toBe(2);
     expect(await count("client_profiles", s.workspaceId)).toBe(1);
-    for (const table of ["programs", "daily_logs", "timed_messages"]) expect(await count(table, s.workspaceId)).toBe(0);
+    for (const table of ["programs", "plans", "daily_logs", "timed_messages"]) expect(await count(table, s.workspaceId)).toBe(0);
     expect(await count("users", other.workspaceId)).toBe(4);
     expect(await run("demo:clear", s.workspaceId)).toBe("ダミー顧客はいません。");
     await run("demo:seed", s.workspaceId, { count: "1" });

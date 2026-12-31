@@ -4,6 +4,8 @@ import {
   type ActivityLog,
   contentAt,
   needsRebuild,
+  REST_DAYS,
+  supportsPlans,
   type PlanBody,
   type PlanStatus,
   type PlanWeekBody,
@@ -11,8 +13,10 @@ import {
   type WeekSpan,
 } from "../plans";
 import type { DomainType } from "../skills";
+import type { ProviderProps } from "../auth/props";
 import { uuidv7 } from "../lib/ids";
 import type { ClientRef } from "./client-data";
+import { clientScope } from "./provider-data";
 
 /**
  * 長期プランのクエリ（docs/detailed-design.md 18章）。
@@ -130,14 +134,85 @@ export async function planState(
     last_activity: dates.at(-1) ?? null,
     logs,
   };
-  if (plan.pause) return { status: "paused", ...state };
-  if (today < plan.start_date) return { status: "not_started", ...state };
+  const status =
+    statusWithoutLogs(plan.pause !== null, plan.start_date, today) ??
+    (needsRebuild(dates, plan.start_date, rebuildBase(plan.start_date, state.current, plan.resumed_at, shop.timezone), today) ? "rebuild" : "active");
+  return { status, ...state };
+}
 
-  // 来週分だけを組み直したときに、今週の重いままの内容を渡さないよう、いま有効な内容の登録日で決める
-  const base = [plan.start_date, ...[state.current?.created_at, plan.resumed_at].flatMap((iso) => (iso ? [localDate(Date.parse(iso), shop.timezone)] : []))]
-    .sort()
-    .at(-1)!;
-  return { status: needsRebuild(dates, plan.start_date, base, today) ? "rebuild" : "active", ...state };
+/** 記録を見なくても決まる状態。決まらなければ null */
+function statusWithoutLogs(paused: boolean, startDate: string, today: string): "paused" | "not_started" | null {
+  if (paused) return "paused";
+  return today < startDate ? "not_started" : null;
+}
+
+/**
+ * 組み直しの判定の基準日。
+ * 来週分だけを組み直したときに、今週の重いままの内容を渡さないよう、いま有効な内容の登録日で決める。
+ */
+function rebuildBase(startDate: string, current: { created_at: string } | null, resumedAt: string | null, timezone: string): string {
+  return [startDate, ...[current?.created_at, resumedAt].flatMap((iso) => (iso ? [localDate(Date.parse(iso), timezone)] : []))].sort().at(-1)!;
+}
+
+/**
+ * 見てよい顧客のうち、有効な計画がある人の状態（顧客ID → 状態）。一覧の表示と並び順に使う。
+ * 判定は planState と同じ関数で行い、記録は判定に要る範囲だけを読む。
+ */
+export async function planStatuses(
+  db: D1Database,
+  props: ProviderProps,
+  shop: { domainType: DomainType; timezone: string },
+  nowMs: number,
+): Promise<Map<string, PlanState["status"]>> {
+  const statuses = new Map<string, PlanState["status"]>();
+  if (!supportsPlans(shop.domainType)) return statuses;
+  const scope = clientScope(props, nowMs);
+  const today = localDate(nowMs, shop.timezone);
+  const { results: plans } = await db
+    .prepare(
+      `SELECT p.client_id, p.start_date,
+              EXISTS (SELECT 1 FROM plan_pauses s WHERE s.plan_id = p.id AND s.resumed_at IS NULL) AS paused,
+              (SELECT MAX(s.resumed_at) FROM plan_pauses s WHERE s.plan_id = p.id) AS resumed_at,
+              (SELECT w.created_at FROM plan_weeks w WHERE w.plan_id = p.id AND w.effective_from <= ?
+                ORDER BY w.effective_from DESC, w.version DESC LIMIT 1) AS current_created_at
+         FROM ${scope.from} JOIN plans p ON p.workspace_id = u.workspace_id AND p.client_id = u.id AND p.ended_at IS NULL
+        WHERE ${scope.where} AND u.status = 'active'`,
+    )
+    .bind(today, ...scope.binds)
+    .all<{ client_id: string; start_date: string; paused: number; resumed_at: string | null; current_created_at: string | null }>();
+
+  const running: { client_id: string; start_date: string; base: string; dates: string[] }[] = [];
+  for (const p of plans) {
+    const status = statusWithoutLogs(p.paused === 1, p.start_date, today);
+    if (status) statuses.set(p.client_id, status);
+    else {
+      const current = p.current_created_at === null ? null : { created_at: p.current_created_at };
+      running.push({ client_id: p.client_id, start_date: p.start_date, base: rebuildBase(p.start_date, current, p.resumed_at, shop.timezone), dates: [] });
+    }
+  }
+  if (running.length === 0) return statuses;
+
+  // 基準日の REST_DAYS 日前より古い活動日は、判定に影響しない（14日目が基準日より後にならないため）
+  const since = running.map((p) => {
+    const from = addDays(p.base, -REST_DAYS);
+    return { id: p.client_id, at: msToIso(startOfLocalDayMs(from > p.start_date ? from : p.start_date, shop.timezone)) };
+  });
+  const { results: logs } = await db
+    .prepare(
+      `SELECT l.client_id, l.recorded_at
+         FROM json_each(?) j JOIN daily_logs l
+           ON l.workspace_id = ? AND l.client_id = json_extract(j.value, '$.id') AND l.recorded_at >= json_extract(j.value, '$.at')
+        WHERE l.recorded_at < ? AND l.category = ?
+        ORDER BY l.recorded_at, l.id`,
+    )
+    .bind(JSON.stringify(since), props.workspace_id, msToIso(startOfLocalDayMs(addDays(today, 1), shop.timezone)), ACTIVITY_CATEGORY[shop.domainType] ?? "")
+    .all<{ client_id: string; recorded_at: string }>();
+  const byClient = new Map(running.map((p) => [p.client_id, p]));
+  for (const log of logs) byClient.get(log.client_id)!.dates.push(localDate(Date.parse(log.recorded_at), shop.timezone));
+  for (const p of running) {
+    statuses.set(p.client_id, needsRebuild([...new Set(p.dates)], p.start_date, p.base, today) ? "rebuild" : "active");
+  }
+  return statuses;
 }
 
 /** 開始日から今日までの、運動・学習の記録（古い順） */
