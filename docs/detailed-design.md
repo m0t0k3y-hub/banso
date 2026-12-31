@@ -29,6 +29,7 @@
 | 1.21 | 2026-12-30 | 決定36（どの店の手続きかを示す）を反映（4.7・4.11・8章）。 |
 | 1.22 | 2026-12-30 | 決定37（英会話では体調を記録しない）を反映（4.3・8章・9章・13章）。 |
 | 1.23 | 2026-12-30 | 決定38（要対応の記録を事業者にメールで知らせる）を反映（2.2・4.3・8章・9章・10章・11章）し、2.8・17章を新設。 |
+| 1.24 | 2026-12-31 | 決定39（長期の計画の土台と事業者側のツール）を反映（5章・17章）し、2.9・4.20〜4.23・18章を新設。 |
 
 ## **本書の位置づけ**
 
@@ -251,6 +252,71 @@ CREATE TABLE urgent_notices (
 ```
 
 * 送る相手ごとに1行。症状や記録のIDは入れない。24時間で消す（17章）。
+
+## **2.9 plans / plan_versions / plan_weeks / plan_pauses（決定39）**
+
+長期の計画。決まりは18章。
+
+```sql
+CREATE TABLE plans (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+    client_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    start_date TEXT NOT NULL,            -- 店の日付（YYYY-MM-DD）
+    created_by TEXT NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    ended_at TEXT,
+    ended_by TEXT REFERENCES users(id)
+);
+CREATE UNIQUE INDEX idx_plans_active ON plans (client_id) WHERE ended_at IS NULL;
+CREATE INDEX idx_plans_client ON plans (workspace_id, client_id);
+
+-- 全体と期。変更のたびに1行足す
+CREATE TABLE plan_versions (
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    body_json TEXT NOT NULL,             -- src/plans.ts の PlanBody
+    changed_by TEXT NOT NULL REFERENCES users(id),
+    change_reason TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (plan_id, version)
+);
+
+-- 週の内容。変更のたびに1行足す
+CREATE TABLE plan_weeks (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    effective_from TEXT NOT NULL,        -- 店の日付。この日から有効
+    phase_no INTEGER NOT NULL,           -- 1から
+    body_json TEXT NOT NULL,             -- schemas/plan-weeks/
+    changed_by TEXT NOT NULL REFERENCES users(id),
+    change_reason TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (plan_id, version)
+);
+CREATE INDEX idx_plan_weeks_effective ON plan_weeks (plan_id, effective_from, version);
+
+CREATE TABLE plan_pauses (
+    id TEXT PRIMARY KEY,
+    plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL CHECK (reason IN ('urgent', 'provider')),
+    paused_at TEXT NOT NULL,
+    paused_by TEXT REFERENCES users(id), -- 要対応で自動的に止めたときは NULL
+    resumed_at TEXT,
+    resumed_by TEXT REFERENCES users(id),
+    CHECK ((reason = 'provider') = (paused_by IS NOT NULL)),
+    CHECK ((resumed_at IS NULL) = (resumed_by IS NULL))
+);
+CREATE UNIQUE INDEX idx_plan_pauses_open ON plan_pauses (plan_id) WHERE resumed_at IS NULL;
+
+ALTER TABLE daily_logs ADD COLUMN plan_week_id TEXT REFERENCES plan_weeks(id) ON DELETE SET NULL;
+ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (plan_light IN (0, 1));
+```
+
+* 有効な計画（`ended_at` が `NULL`）と、開いている停止（`resumed_at` が `NULL`）は、それぞれ1つまで（部分一意インデックス）。
+* 顧客の物理削除で、すべて一緒に消える。`changed_by` などは事業者だけを指す。
+* `daily_logs` の2列は、記録との照合（次の段階）で使う。
 
 # **3. 伝言・指導方針が重なった場合の扱い（決定5）**
 
@@ -506,6 +572,34 @@ CREATE TABLE urgent_notices (
 * **戻り値**: `confirmed`（`id`・`confirmed_at` の配列）。
 * AIのほか、伝言のカードのボタンからも呼ぶ（`_meta.ui.visibility` は `["model", "app"]`）。
 
+## **4.20 get_client_plan（事業者・決定39）**
+
+* **引数**: `client_id`（必須）。読み取り専用。
+* **戻り値**: `status`（18.3）、`today`、`week_no`（何週目か）、`phase_week_no`（いまの期の何週目か）、`plan`（全体と期の全項目）、`current_week`、`scheduled_week`（これから始まる、いちばん近い内容）、`pause`（理由・日時・止めた人）、`last_activity`、`rest_days`、`plan_history`（直近5版の変更者・理由・日時）。
+* 計画がなければ `status: "none"` を返す（エラーにしない）。
+
+## **4.21 save_client_plan（事業者・決定39）**
+
+* **引数**: `client_id`（必須）、18.1の項目、`start_date`、`first_week`（18.2）、`change_reason`（200字まで）、`confirm_token`、`idempotency_key`。必ず2段階確認。`destructiveHint: true`。
+* **新しく作る**（有効な計画がないとき）: `goal`・`review_weekday`・`phases`・`first_week` が必須。`start_date` は今日から90日先まで。省略時は、今日以降で最初の見直しの曜日。直近7日に `urgent` の記録があれば、確認文の先頭で知らせる。
+* **変える**（有効な計画があるとき）: 渡した項目だけを変える。`constraints` と `phases` は全体を置き換える。`start_date` と `first_week` は受け取らない。いまの内容か予定の内容が使っている期をなくす変更は `VALIDATION_FAILED`。
+* 計画を使えない業種（beauty_esthetic）では `FORBIDDEN_ACTION`。
+
+## **4.22 set_plan_week（事業者・決定39）**
+
+* **引数**: `client_id`・`week`（18.2）・`starts`（`now` / `next_week`）が必須。`phase_no`、`change_reason`（200字まで）、`confirm_token`、`idempotency_key` は任意。必ず2段階確認。`destructiveHint: true`。
+* `now` は今日から、`next_week` は次の見直しの曜日から有効になる。開始前の計画では、開始日を起点にする。`phase_no` を省くと、置き換える内容と同じ期になる。
+* **確認文**: 置き換える内容との違いを項目ごとに示し、量が増える所に【増】を付ける。名前と `session` が同じ項目どうしを比べ、残りは【追加】【削除】とする。期を進めるときは、終えた週数・目安・進む条件を出し、最短の週数より早ければ知らせる。動かせない条件は毎回出す（反していないかは事業者が見比べる。サーバーは判定しない）。
+* 内容が同じでも登録できる（長い休みのあとの組み直しに使うため）。停止中も登録でき、停止は続く。
+
+## **4.23 change_plan_status（事業者・決定39）**
+
+* **引数**: `client_id`・`action`（`pause` / `resume` / `end`）が必須。`confirm_token`、`idempotency_key` は任意。`destructiveHint: true`。
+* `pause` は確認なしですぐ止める（安全な向きの操作のため）。`resume` と `end` は2段階確認。
+* **再開の確認文**: 停止した日と理由、停止してから記録された `urgent`・`caution`（新しい順に5件と残りの件数）、再開後の週の内容、動かせない条件。確認のあとで体調の記録が増えたら `CONFIRM_INVALID`。
+* すでにその状態なら `no_change`。終えた計画は元に戻せない。
+* 有効な計画がなければ、4.22・4.23とも `NOT_FOUND`。
+
 # **5. レート制限値（決定14）**
 
 * **方式**: Workersのレート制限バインディング（`[[ratelimits]]`、`simple` 型、`period = 60`）を使う。トークン検証後に `user_id + ツール名`（全体上限は `user_id`）をキーに数える。Cloudflare WAFのレート制限ルールは使わない（ユーザーIDを参照できないため）。カウンタは拠点ごとの概算である。
@@ -513,9 +607,9 @@ CREATE TABLE urgent_notices (
 
 | 対象 | 上限 |
 | :---- | :---- |
-| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`, `list_stamps`, `list_guidance_policies`） | 各60回 |
+| 読み取り系（`get_daily_briefing`, `get_contact_guide`, `get_my_records`, `list_clients_status`, `get_client_detail`, `list_stamps`, `list_guidance_policies`, `get_client_plan`） | 各60回 |
 | `record_daily_activity`, `confirm_direct_notes`, `set_timed_message`, `assign_guidance_policy` | 各30回 |
-| `update_client_program`, `manage_guidance_policy` | 20回 |
+| `update_client_program`, `manage_guidance_policy`, `save_client_plan`, `set_plan_week`, `change_plan_status` | 各20回 |
 | `create_invite` | 10回 |
 | `request_withdrawal`, `end_client_contract`, `reassign_client` | 各5回 |
 | 全ツール合計（ユーザー単位） | 120回 |
@@ -708,6 +802,59 @@ CREATE TABLE urgent_notices (
 | **メールアドレス** | Googleの確認済みのアドレスを、招待の受諾とログインのたびに保存する。保存することは招待と接続の許可の画面に示す。english の店では使わないので保存しない。スタッフを無効にしたら消す。導入前からいる事業者は、次のログイン（認可の期限により遅くとも30日以内）で登録される。`workspace:show` で登録の有無を確かめられる。 |
 | **顧客への見せ方** | 通知したことは、ツールの結果にもSKILLにも書かない。「担当者に伝わった」と安心して、受診や連絡を遅らせないため。 |
 | **送信** | 11章と同じ `send_email` バインディングと `ALERT_EMAIL_FROM` を使う。任意の事業者のアドレスに送るには、差出人のドメインの登録と、Workersの有料プランが要る。 |
+| **差出人が未設定のとき** | 送信を試みず、定期処理も失敗にしない（ログに `not_configured` だけを残す）。行は24時間残るので、その間に設定すれば届く。 |
+
+# **18. 長期の計画（決定39）**
+
+3か月ほどの計画を立て、週ごとに内容を見直す。対象は fitness と english。サーバーは計画の案を作らず、事業者が登録した内容と日付から状態を計算するだけ。計算は `src/plans.ts`、読み書きは `src/data/plans.ts` にまとめる。
+
+**いまの範囲**: 事業者が計画を作り、見て、止めるところまで。顧客への受け渡し、記録との照合、要対応の記録での自動停止、一覧への表示は未実装（`long-term-plan-design.md`）。**顧客側ができるまでは、試験環境にも出さない**（要対応でも自動で止まらないため）。
+
+## **18.1 全体と期**
+
+| 項目 | 必須 | 内容 | 顧客に渡すか |
+| :---- | :---- | :---- | :---- |
+| `goal` | ○ | ゴール。200字まで | 渡す |
+| `deadline` | — | 期限の日付。開始日より後 | 渡す |
+| `constraints` | — | 動かせない条件。200字まで×10件 | 渡す |
+| `review_weekday` | ○ | 見直しの曜日（`mon`〜`sun`） | 渡す |
+| `phases` | ○ | 期の配列。1〜6件 | 名前とねらいだけ |
+| `phases[].name` / `aim` | ○ | 50字 / 200字まで | 渡す |
+| `phases[].target_weeks` | ○ | 目安の週数。1〜26 | 渡さない |
+| `phases[].min_weeks` | — | 最短の週数。目安以下 | 渡さない |
+| `phases[].advance_condition` | — | 次の期へ進む条件。300字まで | 渡さない |
+
+## **18.2 週の内容**
+
+業種ごとのスキーマは `schemas/plan-weeks/`。次に登録するまで同じ内容が続く。
+
+| 項目 | fitness | english |
+| :---- | :---- | :---- |
+| `sessions_per_week` | 必須。1〜7 | 使わない |
+| `items`（1〜20件）の `no` / `name` | 必須。1〜20で重複なし / 100字まで | 同じ |
+| 量 | `sets`・`reps`・`weight_kg`・`duration_sec`・`duration_min`（任意） | `measure` が必須。`times`（週の回数）・`minutes`（週の合計分）・`range`（範囲の文章、200字まで）から選び、同じ名前の項目に量を入れる |
+| `items[].session` | 任意。何回目に行うか。省けば毎回 | 使わない |
+| `items[].note` | 任意。200字まで | 同じ |
+| `light_menu` | 任意。軽くするときの代わり。500字まで | 同じ |
+
+* **ある日の内容**: `effective_from` がその日以前の行を、`effective_from`、`version` の新しい順に並べた先頭。来週分を登録したあとで今週分を直しても、来週分は残る。
+* **いまの期**: いま有効な週の内容の `phase_no`。
+* 食事の目標は含めず、`programs.attributes` を使う。
+
+## **18.3 週の数え方と状態**
+
+* 週は見直しの曜日に始まる7日間で、店の日付で数える。開始日を含む週を1とし、停止中も進む。開始日が見直しの曜日でなければ、最初の週だけ短い。
+* 状態は毎回計算し、上から順に最初に当てはまるものとする。
+
+| 状態 | 条件 |
+| :---- | :---- |
+| `none` | 有効な計画がない |
+| `paused` | 再開していない停止がある |
+| `not_started` | 今日が開始日より前 |
+| `rebuild` | 長く休み、まだ組み直していない |
+| `active` | 上のどれでもない |
+
+* **`rebuild`**: 活動日（fitness は `exercise`、english は `study` の記録がある日）と今日を並べ、14日以上あいた所があり、その14日目が基準日より後のとき。基準日は、開始日、**いま有効な**週の内容を登録した日、最後に再開した日のうち、いちばん新しい日。休む前の活動日がなければ開始日から数える。軽い内容を1回行っただけでは解除せず、来週分だけの登録でも、来週になるまで解除しない。14日は仮の値で、専門家に確認する。
 
 # **付録. 決定ログ**
 
@@ -751,3 +898,4 @@ CREATE TABLE urgent_notices (
 | 36 | 2026-12-30 | どの店の手続きかを示す | 試験環境で、つながっている店を取り違えて別の店の招待を作ったため追加。同意・登録完了の画面と、`create_invite`・`list_clients_status` の結果に店の名前を出す。 |
 | 37 | 2026-12-30 | 英会話では体調を記録しない | 指導に使わない健康情報は集めない。english は `condition` を受け付けず体調レベルを常に `normal` とし、同意文も学習記録向けに分ける。強い痛みなどの話が出たときの受診の案内は残す。詳細は13章・8章。 |
 | 38 | 2026-12-30 | 要対応の記録のメール通知 | 担当者とオーナーに、すぐメールで知らせる。本文に顧客・症状・店を書かない。同じ顧客は6時間に1通まで。アドレスはGoogleログインで取得する。詳細は17章。 |
+| 39 | 2026-12-31 | 長期の計画（土台と事業者側） | 計画・期・週の内容を持ち、週ごとに事業者が登録する。量が増える所を確認文に示し、停止は確認なし、再開は体調の記録を見てから。1日を1回と数える、回ごとに種目を分けられる、食事の目標は別に変える、も確定。詳細は18章。顧客への受け渡し、記録との照合、要対応での自動停止は `long-term-plan-design.md` の案に沿って次に作る。 |

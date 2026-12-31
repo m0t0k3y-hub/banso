@@ -2,7 +2,7 @@
 
 `long-term-plan.md` の7章のうち、1段階目（計画と期、今週の内容、記録との照合、一時停止）の設計案。
 
-* **状態**: 判断は確定（2026-12-31）、未実装。実装を始めるときに `detailed-design.md` へ決定39以降として移す。それまでは実装の正ではない。
+* **状態**: 判断は確定（2026-12-31）。土台と事業者側（2〜4章、5章の再開、6.1〜6.5）は実装し、`detailed-design.md` の2.9・4.20〜4.23・18章に移した。**移した所は `detailed-design.md` が正**。5章の自動停止、6.6、7章、8章は未実装。
 * 共通規約（ID、日時、エラー、2段階確認、冪等性）は `detailed-design.md` の1章と4.1に従う。
 * 対象の業種は fitness と english。beauty_esthetic で計画を作ろうとしたら `FORBIDDEN_ACTION` を返す。
 * Moto と確定した判断は10章にまとめる。
@@ -133,7 +133,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 **`rebuild` の判定**
 
 * 活動日 = fitness は `exercise`、english は `study` の記録がある日。
-* 基準日 = 開始日、最新の「週の内容」を登録した日、最後に再開した日のうち、いちばん新しい日。
+* 基準日 = 開始日、いま有効な「週の内容」を登録した日、最後に再開した日のうち、いちばん新しい日。
 * 活動日と今日を並べ、14日以上あいた所があり、14日目が基準日より後なら `rebuild`。
 * 軽い内容を1回行っただけでは解除しない。事業者が週の内容を登録し直すか、計画を止めて再開すると解除する。
 * 休む前の活動日がなければ、開始日から数える。日数は定数にし、専門家の回答で変えられるようにする。
@@ -153,7 +153,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 
 ## 6.1 get_client_plan（読み取り専用）
 
-* **引数**: `client_id`、`weeks`（さかのぼる週数。既定4・最大12）。
+* **引数**: `client_id`。`weeks`（さかのぼる週数。既定4・最大12）は `progress` と一緒に足す。
 * **戻り値**: `status`、`week_no`、`plan`（最新版の全項目）、`current_week`、`scheduled_week`（これから始まる内容。なければ `null`）、`progress`（7章。今週と、さかのぼった週ごと）、`pause`（理由と日時）、`rest_days`（最後の活動日からの日数）、`plan_history`（直近5版の変更者・理由・日時）。
 * 計画がなければ `status: "none"` を返す（エラーにしない）。
 

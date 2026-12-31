@@ -17,6 +17,7 @@ export interface JsonSchema {
   maximum?: number;
   minLength?: number;
   maxLength?: number;
+  minItems?: number;
   maxItems?: number;
   /** 日付（YYYY-MM-DD）だけに対応 */
   format?: "date";
@@ -43,6 +44,7 @@ const SUPPORTED_KEYWORDS = new Set([
   "maximum",
   "minLength",
   "maxLength",
+  "minItems",
   "maxItems",
   "format",
   "x-daily-sum",
@@ -112,6 +114,9 @@ function validate(schema: JsonSchema, value: unknown, path: string, issues: Sche
       if (!Array.isArray(value)) {
         issues.push({ path, message: "配列にしてください" });
         return;
+      }
+      if (schema.minItems !== undefined && value.length < schema.minItems) {
+        issues.push({ path, message: `${schema.minItems}件以上にしてください` });
       }
       if (schema.maxItems !== undefined && value.length > schema.maxItems) {
         issues.push({ path, message: `${schema.maxItems}件以内にしてください` });

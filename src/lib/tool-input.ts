@@ -65,6 +65,8 @@ function japaneseMessage(issue: z.core.$ZodRawIssue): string | undefined {
       return `${issue.maximum}以下にしてください`;
     case "invalid_value":
       return `次のいずれかにしてください: ${issue.values.map(String).join(", ")}`;
+    case "unrecognized_keys":
+      return `定義されていない項目があります: ${issue.keys.join(", ")}`;
     case "invalid_format":
       return issue.format === "uuid" ? "UUID の形式にしてください" : `${issue.format} の形式にしてください`;
     default:
