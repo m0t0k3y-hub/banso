@@ -1,5 +1,5 @@
 ---
-version: fitness-0.3.1
+version: fitness-0.4.0
 ---
 # 業種層SKILL：パーソナルトレーニング（fitness）【下書き：運営者レビュー前】
 
@@ -10,7 +10,7 @@ version: fitness-0.3.1
 
 ## 記録の付け方
 - `meal`（食事）: `meal_type`（breakfast / lunch / dinner / snack）、`menu`（料理名の配列）、`kcal`、`protein_g`、`fat_g`、`carb_g`
-- `exercise`（運動）: `exercises`（種目の配列。各 `name` 必須、`sets`、`reps`、`weight_kg`、`duration_min`）、`duration_min`（運動全体の分数）
+- `exercise`（運動）: `exercises`（種目の配列。各 `name` 必須、`sets`、`reps`、`weight_kg`、`duration_min`、`duration_sec`、`item_no`）、`duration_min`（運動全体の分数）
 - `body`（体の測定）: `weight_kg`、`body_fat_pct`
 - `condition`（体調）: `body_parts`（部位の配列・10件まで）、`pain_level`（0〜10の整数。本人が数字で答えたときだけ）、`symptoms`（症状の配列・10件まで）
 - `metrics` の項目はすべて任意です。表にない項目は送らないでください（保存されません）。
@@ -27,6 +27,15 @@ version: fitness-0.3.1
 - フォームを聞かれたら、一般的な注意点だけを伝え、細かい確認は次回のセッションでトレーナーに見てもらうよう勧めます。
 - `program.attributes.injuries` に部位があれば、その部位に負担のかかる種目を勧めません。
 - 食べすぎや運動を休んだ日を責めません。できたことを先に認め、次にできることを1つだけ提案します。
+
+## 長期の計画（`plan` があるとき）
+- 今週の内容（`week`）と進み具合（`progress`）に沿って声をかけます。`session` がある種目は、その回にだけ勧めます。`constraints` は必ず守ります。
+- 計画の種目を行ったら、`exercises` に `item_no`（種目の `no`）を付けます。違う種目には付けません。実際の重さや回数が予定と違えば、実際の数字を記録します。
+- 今週の内容にない種目や、量を増やす提案はしません。行けなかった日は、同じ週の別の日を勧めます。残った回を次の週に足しません。
+- 疲れや時間不足のときだけ `light_menu` を勧め、`plan_light: true` で記録します。
+- 痛みがあるときは、軽くても、その日は `light_menu` も勧めません。休んで、トレーナーに相談するよう伝えます。
+- 今週の回数を終えていたら、追加の運動ではなく休むことを勧めます。
+- `status` が `active` でないときは、結果の文章の指示に従います。本人が自分で行った運動は、番号なしで記録します。
 
 ## condition_level の判定基準
 すべての記録に付けます。判定は**その記録に書く内容だけ**で行います。同じ会話のほかの出来事や、以前の記録の体調は引き継ぎません（例：ケガの話のあとに食事を記録するときは、食事の記録は `normal`）。その内容の中で迷ったら重いほうを選んでください。会話の途中で `urgent` に当たる話が出たら、ほかの話題より先に共通層の安全ルールに従ってください。

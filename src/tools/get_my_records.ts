@@ -3,11 +3,13 @@ import { z } from "zod";
 import type { ClientProps } from "../auth/props";
 import { type ActiveMessage, activeMessages, latestProgram, loadClientContext, logsPage } from "../data/client-data";
 import { effectivePolicy } from "../data/guidance-policies";
+import { loadPlan, planState } from "../data/plans";
 import { msToIso } from "../lib/time";
 import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
 import { stampOf, stampSchema } from "../stamps";
+import { clientPlanSchema, PLAN_NOT_ACTIVE, toRecordedPlan } from "./client-plan";
 import { logCursor, parseLogQuery } from "./log-query";
 
 /** docs/detailed-design.md 4.5 */
@@ -46,6 +48,8 @@ const outputSchema = z.object({
       updated_at: z.string(),
     })
     .nullable(),
+  /** 長期の計画。なければ null。開示のため、停止中でも週の内容を返す */
+  plan: clientPlanSchema.nullable(),
   /** AIに渡しているお店の指導方針 */
   guidance_policy: z.object({ name: z.string(), body: z.string() }).nullable(),
   active_messages: z.array(
@@ -68,6 +72,8 @@ const outputSchema = z.object({
       summary: z.string(),
       condition_level: z.enum(["normal", "caution", "urgent"]),
       metrics: z.record(z.string(), z.unknown()).nullable(),
+      /** 長期の計画を軽めに行った記録か */
+      plan_light: z.boolean(),
       created_at: z.string(),
     }),
   ),
@@ -82,7 +88,7 @@ export function registerGetMyRecords(server: McpServer, props: ClientProps, db: 
     {
       title: "自分の記録",
       description:
-        "顧客が自分の記録・プロフィール・同意状況・現在の目標・有効な伝言（確認済みを含む）・お店の指導方針を見たいときに呼ぶ（「記録を全部見せて」など）。" +
+        "顧客が自分の記録・プロフィール・同意状況・現在の目標・長期の計画・有効な伝言（確認済みを含む）・お店の指導方針を見たいときに呼ぶ（「記録を全部見せて」など）。" +
         "記録は新しい順で、next_cursor があれば cursor に渡して続きを読める。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
@@ -112,19 +118,22 @@ export async function getMyRecords(db: D1Database, props: ClientProps, args: Inp
 
   const limit = args.limit ?? DEFAULT_LIMIT;
   const now = msToIso(nowMs);
-  const [program, policy, notes, guidance, page] = await Promise.all([
+  const [program, plan, policy, notes, guidance, page] = await Promise.all([
     latestProgram(db, props),
+    loadPlan(db, props),
     effectivePolicy(db, props),
     activeMessages(db, props, "direct_note", now, MESSAGE_LIMIT),
     activeMessages(db, props, "ai_guidance", now, MESSAGE_LIMIT),
     logsPage(db, props, { ...query.data, limit }),
   ]);
 
+  const state = plan && (await planState(db, props, plan, ctx, nowMs));
   const last = page.rows.at(-1);
   const result: Output = {
     profile: { display_name: ctx.displayName, provider_name: ctx.providerName, registered_at: ctx.createdAt },
     consent: { consented_at: ctx.consentedAt, consent_version: ctx.consentVersion },
     program,
+    plan: plan && state && toRecordedPlan(plan, state),
     guidance_policy: policy && { name: policy.name, body: policy.body },
     active_messages: [
       ...notes.map((m) => ({ ...pickMessage(m), kind: "direct_note" as const })),
@@ -138,7 +147,7 @@ export async function getMyRecords(db: D1Database, props: ClientProps, args: Inp
     page.rows.length === 0
       ? "条件に合う記録はありません。"
       : `記録を${page.rows.length}件返します。${result.next_cursor ? "続きがあります（next_cursor を cursor に渡す）。" : ""}`;
-  return toolOk(result, summary);
+  return toolOk(result, state && state.status !== "active" ? `${summary}\n${PLAN_NOT_ACTIVE[state.status]}` : summary);
 }
 
 function pickMessage(m: ActiveMessage) {

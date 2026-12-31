@@ -30,6 +30,7 @@
 | 1.22 | 2026-12-30 | 決定37（英会話では体調を記録しない）を反映（4.3・8章・9章・13章）。 |
 | 1.23 | 2026-12-30 | 決定38（要対応の記録を事業者にメールで知らせる）を反映（2.2・4.3・8章・9章・10章・11章）し、2.8・17章を新設。 |
 | 1.24 | 2026-12-31 | 決定39（長期の計画の土台と事業者側のツール）を反映（5章・17章）し、2.9・4.20〜4.23・18章を新設。 |
+| 1.25 | 2026-12-31 | 決定40（長期の計画の顧客側）を反映（4.2・4.3・4.5・4.8・4.20・13章）し、18.4〜18.6を新設。 |
 
 ## **本書の位置づけ**
 
@@ -377,6 +378,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 ```
 
 * `instructions`: 指示の5層を優先度・書き手・版つきで返す（基本設計6.2）。店の追記がない場合、優先度3は省く。優先度5はその顧客に使う型（15章）で、なければ省く。指導方針は新しい順・最大5件。
+* `plan`: 長期の計画（18.6）。なければ `null`。
 * `direct_notes`: 有効で、顧客がまだ確認していない伝言を新しい順（`confirmed_notes` と合わせて最大5件）。`stamp` は添えられたスタンプ（14章）で、なければ `null`。
 * `confirmed_notes`: 有効で、顧客が確認済みの伝言（16章）。顧客には見せず、AIが内容に反する助言をしないための参考情報として渡す。
 * `direct_notes_display`: 伝言の見せ方（決定26、12章）。`shown_in_card`＝画面のカードに原文のまま表示済み、`quote_in_reply`＝AIが返答の最初に引用で表示する。
@@ -397,6 +399,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 | `entries[].summary` | string（1〜1,000文字） | ○ | 顧客側AIが書く要約。 |
 | `entries[].metrics` | object | — | カテゴリごとのJSON Schema（下表）。項目はすべて任意。定義外の項目は拒否（`additionalProperties: false`）。 |
 | `entries[].condition_level` | `normal` / `caution` / `urgent` | ○ | 体調レベル（基本設計6.4）。その記録の内容だけで判定し、同じ会話のほかの出来事や以前の記録の体調は引き継がない（決定27）。詳しい基準は業種層SKILLに書く。体調を記録しない業種（english、13章）では、送られた値によらず `normal` で保存する。 |
+| `entries[].plan_light` | boolean | — | 長期の計画を軽めに行ったか（18.4）。運動・学習の記録だけに使える。省略時は `false`。 |
 | `idempotency_key` | string（UUID） | — | 基本設計4.3.4。 |
 
 **業種別 metrics（★＝1日で合計する項目。`today_totals` の対象）**
@@ -404,10 +407,10 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 | 業種 | category | 項目（型・範囲） |
 | :---- | :---- | :---- |
 | fitness | `meal` | `meal_type`（`breakfast`/`lunch`/`dinner`/`snack`）、`menu`（string[]・各100字・最大20件）、★`kcal`（0〜5000）、★`protein_g`・★`fat_g`・★`carb_g`（各0〜500） |
-| fitness | `exercise` | `exercises`（配列・最大30件：`name` string必須、`sets` 1〜50、`reps` 1〜1000、`weight_kg` 0〜500、`duration_min` 0〜600）、★`duration_min`（0〜600） |
+| fitness | `exercise` | `exercises`（配列・最大30件：`name` string必須、`sets` 1〜50、`reps` 1〜1000、`weight_kg` 0〜500、`duration_min` 0〜600、`duration_sec` 1〜3600の整数、`item_no` 1〜20の整数）、★`duration_min`（0〜600） |
 | fitness | `body` | `weight_kg`（20〜300）、`body_fat_pct`（1〜70） |
 | fitness / beauty_esthetic | `condition` | `body_parts`（string[]・最大10件）、`pain_level`（0〜10の整数）、`symptoms`（string[]・最大10件） |
-| english | `study` | ★`study_min`（0〜600）、`activity`（`vocabulary`/`grammar`/`listening`/`speaking`/`reading`/`writing`/`shadowing`/`other`）、★`words_learned`（0〜1000） |
+| english | `study` | ★`study_min`（0〜600）、`activity`（`vocabulary`/`grammar`/`listening`/`speaking`/`reading`/`writing`/`shadowing`/`other`）、★`words_learned`（0〜1000）、`item_no`（1〜20の整数）、`item_done`（真偽値）、`correct`・`questions`（各0〜1000の整数。正答数は問題数以下） |
 | beauty_esthetic | `homecare` | `steps`（string[]・最大20件）、`products`（string[]・最大20件） |
 | beauty_esthetic | `skin` | `moisture_self`（1〜5の整数）、`concerns`（string[]・最大10件） |
 
@@ -424,7 +427,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 }
 ```
 
-* `follow_up` は `urgent` を含む場合のみ付ける。体調を記録しない業種では、体調レベルを保存していないことと、受診の案内だけを返す。
+* `follow_up` は `urgent` を含む場合のみ付ける。体調を記録しない業種では、体調レベルを保存していないことと、受診の案内だけを返す。長期の計画が止まっているときは、担当者が再開するまで止まっていることを足す（18.5）。
 
 ## **4.4 get_contact_guide（顧客・決定10）**
 
@@ -446,6 +449,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 * **戻り値**: `profile`（表示名、担当事業者名、登録日）、`consent`（`consented_at`、`consent_version`）、`program`（最新版）、`active_messages`（有効な伝言・指導方針。スタンプと、伝言を確認した日時 `confirmed_at` を含む。確認済みの伝言も返す）、`guidance_policy`（使っているお店の指導方針の名前と本文。15章）、`logs`（新しい順。全項目）、`next_cursor`。
 * 期間（決定17）: `from` / `to` を両方省略した場合は全期間を返す（開示請求に応えるため。`get_client_detail` の既定30日とは揃えない）。`from` はその時点を含む。`to` は日付ならその日の終わりまで、日時ならその時刻（秒）までを含む。
 * `profile`・`consent`・`program`・`active_messages` は2ページ目以降も毎回返す。登録日の項目名は `registered_at`（`users.created_at`）。
+* `plan`: 長期の計画（18.6）。開示のためのものなので、停止中でも週の内容を返す。`logs` には `plan_light` を含む。
 * 事業者メモ（`provider_note`）は返さない（基本設計6.5）。
 
 ## **4.6 request_withdrawal（顧客・決定10）**
@@ -574,8 +578,8 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 
 ## **4.20 get_client_plan（事業者・決定39）**
 
-* **引数**: `client_id`（必須）。読み取り専用。
-* **戻り値**: `status`（18.3）、`today`、`week_no`（何週目か）、`phase_week_no`（いまの期の何週目か）、`plan`（全体と期の全項目）、`current_week`、`scheduled_week`（これから始まる、いちばん近い内容）、`pause`（理由・日時・止めた人）、`last_activity`、`rest_days`、`plan_history`（直近5版の変更者・理由・日時）。
+* **引数**: `client_id`（必須）、`weeks`（さかのぼる週数。既定4・最大12。今週の分は別に必ず返す）。読み取り専用。
+* **戻り値**: `status`（18.3）、`today`、`week_no`（何週目か）、`phase_week_no`（いまの期の何週目か）、`plan`（全体と期の全項目）、`current_week`、`scheduled_week`（これから始まる、いちばん近い内容）、`progress`（週ごとの予定と結果。今週が先頭。18.4）、`pause`（理由・日時・止めた人）、`last_activity`、`rest_days`、`plan_history`（直近5版の変更者・理由・日時）。
 * 計画がなければ `status: "none"` を返す（エラーにしない）。
 
 ## **4.21 save_client_plan（事業者・決定39）**
@@ -808,7 +812,7 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 
 3か月ほどの計画を立て、週ごとに内容を見直す。対象は fitness と english。サーバーは計画の案を作らず、事業者が登録した内容と日付から状態を計算するだけ。計算は `src/plans.ts`、読み書きは `src/data/plans.ts` にまとめる。
 
-**いまの範囲**: 事業者が計画を作り、見て、止めるところまで。顧客への受け渡し、記録との照合、要対応の記録での自動停止、一覧への表示は未実装（`long-term-plan-design.md`）。**顧客側ができるまでは、試験環境にも出さない**（要対応でも自動で止まらないため）。
+**いまの範囲**: 計画の登録、顧客への受け渡し、記録との照合、要対応の記録での自動停止まで。顧客の一覧への表示は未実装（`long-term-plan-design.md` 6.6）。
 
 ## **18.1 全体と期**
 
@@ -856,6 +860,54 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 
 * **`rebuild`**: 活動日（fitness は `exercise`、english は `study` の記録がある日）と今日を並べ、14日以上あいた所があり、その14日目が基準日より後のとき。基準日は、開始日、**いま有効な**週の内容を登録した日、最後に再開した日のうち、いちばん新しい日。休む前の活動日がなければ開始日から数える。軽い内容を1回行っただけでは解除せず、来週分だけの登録でも、来週になるまで解除しない。14日は仮の値で、専門家に確認する。
 
+## **18.4 記録との照合（決定40）**
+
+* 記録に `item_no`（計画の項目の番号）か `plan_light: true` があれば、サーバーが**出来事の日に有効だった**週の内容の `plan_week_id` を付ける。どの内容かは引数で受け取らない。
+* その日の計画にない番号、計画のない日の `plan_light` は `VALIDATION_FAILED`。使える番号と名前を `fix_hint` で示し、番号を外せば記録できることも伝える。**`active` でないときは番号と名前を示さない**（顧客に渡していない内容が、エラーから伝わらないように）。
+* 停止中に行った運動も、事実として記録は受け付ける。
+* `item_done` は、`measure` が `range` の項目だけに使える。
+
+| 業種 | 進み具合の数え方 |
+| :---- | :---- |
+| fitness | 計画と結びついた記録がある**日**を1回と数える。その日に軽めの記録が1つでもあれば「軽め」（`light`）とし、`done` に入れない。項目ごとの `done` は、行った日数（軽めの日を除く） |
+| english | 項目ごとに、`times` は記録の件数、`minutes` は `study_min` の合計、`range` は `item_done` があれば1。軽めの記録は入れず、件数だけを `light` で返す |
+
+* 週の途中で内容を変えたとき、fitness の回数は週全体で数える。項目ごとの結果は新しい内容の分だけを数えるので、english の進みは変えた時点から数え直しになる。
+* 事業者には、項目ごとの最後の記録（`last`。軽めも含む）と、番号のない記録の件数（`unlinked`）も返す。`unlinked` を「できなかった」とは示さない。
+
+## **18.5 要対応の記録での自動停止（決定40）**
+
+* 体調を記録する業種で、直近7日の出来事の `urgent` を保存したとき（17章の通知と同じ条件）、記録と同じ `DB.batch()` で計画を止める。開始前の計画も止める。すでに停止中なら何もしない。
+* 再開は事業者だけができる（4.23）。再開のあとに新しい `urgent` が記録されたら、もう一度止める。
+* `follow_up` で、計画が止まっていることを伝える。事業者に知らせたことには触れない（17章）。
+
+## **18.6 顧客への受け渡し（決定40）**
+
+`get_daily_briefing` の `plan`。勧めてはいけない内容は、AIに頼むだけでなく、サーバーが渡さない。
+
+```json
+{
+  "status": "active", "goal": "3か月で5kg減", "start_date": "2027-01-04", "deadline": "2027-03-28",
+  "constraints": ["膝を深く曲げる種目はしない"],
+  "week_no": 6, "review_weekday": "mon", "phase_no": 2,
+  "phases": [ { "no": 1, "name": "基礎", "aim": "フォームと習慣" }, { "no": 2, "name": "強化", "aim": "重さを少しずつ上げる" } ],
+  "week": { "sessions_per_week": 3, "items": [ { "no": 1, "name": "椅子スクワット", "sets": 3, "reps": 10 } ] },
+  "light_menu": "1を2セット",
+  "progress": { "done": 1, "target": 3, "light": 0, "items": null }
+}
+```
+
+| 状態 | `week` | `light_menu` | `progress` |
+| :---- | :---- | :---- | :---- |
+| `active` | 渡す | 渡す | 渡す（english は `items` に項目ごと） |
+| `rebuild` | `null` | 渡す | `null` |
+| `paused` / `not_started` | `null` | `null` | `null` |
+
+* 期の週数と進む条件、変更した人と理由は、どの状態でも渡さない。
+* 結果の文章に、状態ごとの指示を1行足す。停止中は `program.plan_text` のメニューも勧めないよう伝える。
+* `get_my_records` の `plan` は本人への開示なので、状態によらずいまの内容（開始前は最初の内容）を返し、進行中でなければ同じ指示を添える。`progress` は含めない。
+* 業種層SKILLに「長期の計画」の節を置く。痛みがある日は、軽い痛みでも `light_menu` を勧めない（痛みによる `caution` かはサーバーでは分からないため、SKILLで決める）。
+
 # **付録. 決定ログ**
 
 | No | 日付 | 論点 | 決定 |
@@ -899,3 +951,4 @@ ALTER TABLE daily_logs ADD COLUMN plan_light INTEGER NOT NULL DEFAULT 0 CHECK (p
 | 37 | 2026-12-30 | 英会話では体調を記録しない | 指導に使わない健康情報は集めない。english は `condition` を受け付けず体調レベルを常に `normal` とし、同意文も学習記録向けに分ける。強い痛みなどの話が出たときの受診の案内は残す。詳細は13章・8章。 |
 | 38 | 2026-12-30 | 要対応の記録のメール通知 | 担当者とオーナーに、すぐメールで知らせる。本文に顧客・症状・店を書かない。同じ顧客は6時間に1通まで。アドレスはGoogleログインで取得する。詳細は17章。 |
 | 39 | 2026-12-31 | 長期の計画（土台と事業者側） | 計画・期・週の内容を持ち、週ごとに事業者が登録する。量が増える所を確認文に示し、停止は確認なし、再開は体調の記録を見てから。1日を1回と数える、回ごとに種目を分けられる、食事の目標は別に変える、も確定。詳細は18章。顧客への受け渡し、記録との照合、要対応での自動停止は `long-term-plan-design.md` の案に沿って次に作る。 |
+| 40 | 2026-12-31 | 長期の計画（顧客側） | 顧客のAIに今週の内容と進み具合を渡し、記録を計画の項目と結びつける。要対応の記録があれば、記録と同時に計画を止める。停止中・開始前・組み直し待ちでは、勧めてはいけない内容をサーバーが渡さない（エラーの文章からも伝えない）。詳細は18.4〜18.6。 |

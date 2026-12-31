@@ -217,6 +217,130 @@ export function needsRebuild(activityDates: readonly string[], startDate: string
   });
 }
 
+// ---- 記録との照合 ----
+
+/** 運動・学習の記録1件。date は店の日付。plan_week_id は、いまの計画のものだけを持つ */
+export interface ActivityLog {
+  date: string;
+  plan_week_id: string | null;
+  plan_light: boolean;
+  metrics: Record<string, unknown> | null;
+}
+
+/** 記録が指している計画の項目 */
+interface ItemRef {
+  no: number;
+  /** 記録された結果。番号は含まない */
+  actual: Record<string, unknown>;
+  /** 番号の場所（metrics の下） */
+  path: string;
+}
+
+/** 記録に書かれた項目の番号。検証前の metrics でも呼ばれるので、形が違うものは無視する */
+export function itemRefs(domain: DomainType, metrics: Record<string, unknown> | null | undefined): ItemRef[] {
+  if (!metrics) return [];
+  const pick = (value: unknown, path: string): ItemRef[] => {
+    if (typeof value !== "object" || value === null) return [];
+    const { item_no: no, ...actual } = value as Record<string, unknown>;
+    return typeof no === "number" ? [{ no, actual, path }] : [];
+  };
+  if (domain !== "fitness") return pick(metrics, "item_no");
+  if (!Array.isArray(metrics.exercises)) return [];
+  return metrics.exercises.flatMap((exercise, i) => pick(exercise, `exercises[${i}].item_no`));
+}
+
+/**
+ * 記録と、出来事の日に有効だった週の内容 week の食い違いを調べる。
+ * hideItems のときは、番号の一覧を返さない（停止中などで、内容を顧客に渡していないため）。
+ */
+export function validatePlanRefs(
+  domain: DomainType,
+  metrics: Record<string, unknown> | undefined,
+  week: PlanWeekBody | null,
+  prefix: string,
+  hideItems: boolean,
+): SchemaIssue[] {
+  const issues: SchemaIssue[] = [];
+  for (const { no, path, actual } of itemRefs(domain, metrics)) {
+    const item = week?.items.find((i) => i.no === no);
+    if (!item) {
+      const known = week && !hideItems ? `使える番号: ${week.items.map((i) => `${i.no} ${i.name}`).join("、")}。` : "";
+      issues.push({ path: `${prefix}.${path}`, message: `その日の計画にない番号です。${known}当てはまらなければ、番号を外せば記録できます` });
+    } else if (actual.item_done !== undefined && item.measure !== "range") {
+      issues.push({ path: `${prefix}.item_done`, message: "範囲を決めた項目（measure が range）だけに使えます" });
+    }
+  }
+  if (metrics?.item_done !== undefined && metrics.item_no === undefined) {
+    issues.push({ path: `${prefix}.item_done`, message: "item_no と一緒に送ってください" });
+  }
+  if (typeof metrics?.correct === "number" && typeof metrics.questions === "number" && metrics.correct > metrics.questions) {
+    issues.push({ path: `${prefix}.correct`, message: "問題数（questions）以下にしてください" });
+  }
+  return issues;
+}
+
+export interface ItemProgress {
+  no: number;
+  name: string;
+  /** fitness は行った日数。english は times なら回数、minutes なら合計分、range なら終えたら1 */
+  done: number;
+  target: number | null;
+  /** いちばん新しい記録。軽めに行ったものも含む */
+  last: { date: string; light: boolean; actual: Record<string, unknown> } | null;
+}
+
+export interface WeekProgress {
+  /** 計画に沿って運動した日数と目標。項目ごとに数える業種では null */
+  done: number | null;
+  target: number | null;
+  /** 軽めに行った数。fitness は日数、english は件数 */
+  light: number;
+  /** 計画と結びついていない記録の件数 */
+  unlinked: number;
+  items: ItemProgress[];
+}
+
+/**
+ * 1週間の進み具合（docs/detailed-design.md 18.4）。logs はその週の記録（古い順）、week はその週に最後に有効だった内容。
+ * 回数は週全体で数え、項目ごとの結果は week の分だけを数える（番号は週の内容の中だけで意味を持つため）。
+ */
+export function weekProgress(domain: DomainType, week: { id: string; body: PlanWeekBody }, logs: readonly ActivityLog[]): WeekProgress {
+  const linked = logs.filter((l) => l.plan_week_id !== null);
+  const lightLogs = linked.filter((l) => l.plan_light);
+  const lightDays = new Set(lightLogs.map((l) => l.date));
+  const days = new Set(linked.map((l) => l.date));
+  const byDay = week.body.sessions_per_week !== undefined;
+
+  const records = linked
+    .filter((l) => l.plan_week_id === week.id)
+    .flatMap((l) => itemRefs(domain, l.metrics).map((ref) => ({ ...ref, date: l.date, light: byDay ? lightDays.has(l.date) : l.plan_light })));
+  const items = week.body.items.map((item): ItemProgress => {
+    const all = records.filter((r) => r.no === item.no);
+    const full = all.filter((r) => !r.light);
+    const last = all.at(-1);
+    const base = { no: item.no, name: item.name, last: last ? { date: last.date, light: last.light, actual: last.actual } : null };
+    switch (item.measure) {
+      case "times":
+        return { ...base, done: full.length, target: item.times ?? null };
+      case "minutes": {
+        const minutes = full.reduce((sum, r) => sum + (typeof r.actual.study_min === "number" ? r.actual.study_min : 0), 0);
+        return { ...base, done: Math.round(minutes * 100) / 100, target: item.minutes ?? null };
+      }
+      case "range":
+        return { ...base, done: full.some((r) => r.actual.item_done === true) ? 1 : 0, target: 1 };
+      case undefined:
+        return { ...base, done: new Set(full.map((r) => r.date)).size, target: null };
+    }
+  });
+  return {
+    done: byDay ? days.size - lightDays.size : null,
+    target: week.body.sessions_per_week ?? null,
+    light: byDay ? lightDays.size : lightLogs.length,
+    unlinked: logs.length - linked.length,
+    items,
+  };
+}
+
 export type PlanStatus = "none" | "paused" | "not_started" | "rebuild" | "active";
 
 // ---- 確認文 ----

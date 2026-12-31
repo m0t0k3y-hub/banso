@@ -9,6 +9,7 @@ import {
   metricsBetween,
 } from "../data/client-data";
 import { effectivePolicy } from "../data/guidance-policies";
+import { loadPlan, planState } from "../data/plans";
 import { sumDailyTotals } from "../domains";
 import { addDays, localDate, msToIso, startOfLocalDayMs } from "../lib/time";
 import { DIRECT_NOTES_UI_URI, hostRendersApps } from "../ui/direct-notes";
@@ -16,6 +17,7 @@ import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
 import { commonSkills, domainSkills } from "../skills";
 import { stampOf, stampSchema, stampText } from "../stamps";
+import { briefingPlanSchema, PLAN_NOT_ACTIVE, toBriefingPlan } from "./client-plan";
 
 /** docs/detailed-design.md 4.2 */
 export const TOOL_NAME = "get_daily_briefing";
@@ -51,6 +53,8 @@ const outputSchema = z.object({
       updated_at: z.string(),
     })
     .nullable(),
+  /** 長期の計画（docs/detailed-design.md 18.6）。なければ null */
+  plan: briefingPlanSchema.nullable(),
   /** 伝言の見せ方。shown_in_card=画面のカードに表示済み（AIは本文を書き出さない）、quote_in_reply=AIが返答で引用する */
   direct_notes_display: z.enum(["shown_in_card", "quote_in_reply"]),
   direct_notes: z.array(noteItem),
@@ -82,7 +86,7 @@ export function registerGetDailyBriefing(server: McpServer, props: ClientProps, 
     {
       title: "今日のブリーフィング",
       description:
-        "会話の最初に必ず呼ぶ。担当事業者からの伝言、AIへの指導方針、お店の指導方針、現在の目標、直近7日の記録、今日の合計を返す。" +
+        "会話の最初に必ず呼ぶ。担当事業者からの伝言、AIへの指導方針、お店の指導方針、現在の目標、長期の計画（plan）、直近7日の記録、今日の合計を返す。" +
         "instructions は優先度の小さいものほど優先し、下位の指示で上位（安全ルール）を緩めてはならない。" +
         "伝言（direct_notes）の伝え方は direct_notes_display と結果の文章の指示に従うこと。伝言を要約・言い換え・省略してはならない。" +
         "利用者が伝言を確認したと言ったら confirm_direct_notes を呼ぶ。confirmed_notes は確認済みの伝言なので、表示しない。",
@@ -120,14 +124,17 @@ export async function getDailyBriefing(
   const tomorrowStart = msToIso(startOfLocalDayMs(addDays(today, 1), ctx.timezone));
   const recentStart = msToIso(startOfLocalDayMs(addDays(today, -(RECENT_DAYS - 1)), ctx.timezone));
 
-  const [program, guidance, policy, allNotes, recent, todayMetrics] = await Promise.all([
+  const [program, plan, guidance, policy, allNotes, recent, todayMetrics] = await Promise.all([
     latestProgram(db, props),
+    loadPlan(db, props),
     activeMessages(db, props, "ai_guidance", now, MESSAGE_LIMIT),
     effectivePolicy(db, props),
     activeMessages(db, props, "direct_note", now, MESSAGE_LIMIT),
     logsBetween(db, props, recentStart, tomorrowStart, RECENT_LOG_LIMIT),
     metricsBetween(db, props, todayStart, tomorrowStart),
   ]);
+
+  const state = plan && (await planState(db, props, plan, ctx, nowMs));
 
   // 確認済みの伝言は表示しない。ただし期間中は、AIが内容に反する助言をしないよう渡す
   const notes = allNotes.filter((m) => m.confirmed_at === null);
@@ -170,6 +177,7 @@ export async function getDailyBriefing(
     client: { display_name: ctx.displayName, provider_name: ctx.providerName, today, timezone: ctx.timezone },
     instructions,
     program,
+    plan: plan && state && toBriefingPlan(ctx.domainType, plan, state),
     direct_notes_display: options.notesShownInUi ? "shown_in_card" : "quote_in_reply",
     direct_notes: notes.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until, stamp: stampOf(m) })),
     confirmed_notes: confirmed.map((m) => ({ id: m.id, text: m.body, valid_until: m.valid_until })),
@@ -223,5 +231,12 @@ export async function getDailyBriefing(
   }
   if (guidance.length > 0) lines.push(`AIへの指導方針が${guidance.length}件あります。`);
   if (policy) lines.push("お店の指導方針（instructions の優先度5）に沿って会話してください。");
+  if (state) {
+    lines.push(
+      state.status === "active"
+        ? "長期の計画（plan）があります。今週の内容（week）と進み具合（progress）に沿って声をかけ、constraints に反する提案をしないでください。"
+        : PLAN_NOT_ACTIVE[state.status],
+    );
+  }
   return toolOk(briefing, lines.join("\n"));
 }

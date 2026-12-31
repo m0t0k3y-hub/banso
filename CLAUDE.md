@@ -38,7 +38,7 @@
 - `src/data/`: D1のクエリ。事業者側は必ず `provider-data.ts` の `clientScope`（オーナー＝店の全顧客、スタッフ＝担当だけ）を通す。顧客1人を扱うツールは、先に `findClient` で権限を確かめ、以降は返ってきた `ref` だけを使う。
 - 伝言の確認（詳細設計16章）: 確認済み（`confirmed_at` あり）の伝言は顧客に表示しないが、期間中はAIに `confirmed_notes` で渡す。
 - `src/data/guidance-policies.ts`: お店の指導方針の型（詳細設計15章）。顧客に使う型は必ず `effectivePolicy`（選んだ型、なければ標準）で決める。
-- `src/plans.ts` / `src/data/plans.ts`: 長期の計画（詳細設計18章）。週の数え方と状態（停止・組み直し待ちなど）の計算はここだけに置く。週の内容のスキーマは `schemas/plan-weeks/`。
+- `src/plans.ts` / `src/data/plans.ts`: 長期の計画（詳細設計18章）。週の数え方と状態（停止・組み直し待ちなど）の計算はここだけに置く。週の内容のスキーマは `schemas/plan-weeks/`。顧客に渡す形は `src/tools/client-plan.ts` だけで作る（期の週数・進む条件・変更の理由は渡さず、進行中でなければ週の内容も渡さない）。
 - `src/ops/commands.ts`: 運営者CLI（`pnpm ops`）の操作。書き込みは確認文を返してから実行する。`scripts/ops.mjs` は Node での起動と対話だけを持ち、TypeScript をそのまま読むので、ここから読まれるファイルでは型を消すだけでは動かない構文（enum、コンストラクタの引数プロパティなど）を使わない。
 - `src/ops/demo-data.ts`: 試用のためのダミー顧客（`demo:seed` / `demo:clear`）。`metrics` / `attributes` のスキーマや顧客まわりのテーブルを変えたら、ここも合わせる（テストで検査）。
 - `src/lib/rate-limit.ts`: レート制限。上限値は `wrangler.jsonc` の `ratelimits`。ツール単位は `runTool` の中、利用者の合計とIP単位は `src/index.ts` で数える。ツールを足したら `TOOL_LIMITERS` にも足す。
@@ -65,6 +65,6 @@
 
 全21ツール（顧客側6・事業者側15）は実装済み。
 
-長期の計画は、事業者側だけができている。次は顧客側（計画の受け渡し、記録との照合、要対応での自動停止）、その次に一覧への表示とダミー顧客（`docs/long-term-plan-design.md`）。**顧客側ができるまで、試験環境にもデプロイしない**（要対応でも計画が自動で止まらないため）。
+長期の計画は、事業者側と顧客側ができている。次は `list_clients_status` への表示とダミー顧客（`docs/long-term-plan-design.md` 6.6・9章）。
 
 フェーズ1の実装は一通り済み。公開前に、同意文の専門家確認、本番の設定（`README.md`「デプロイ前の設定」）、実機での LINE / Google ログイン確認が要る。
