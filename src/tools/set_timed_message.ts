@@ -11,6 +11,7 @@ import { advertisedInputSchema, parseToolInput } from "../lib/tool-input";
 import { runTool } from "../lib/tool-log";
 import { toolError, toolOk } from "../lib/tool-result";
 import { commonStamp, isCommonStamp, shopStamp, STAMP_IDS, STAMPS, type Stamp, stampSchema, stampText } from "../stamps";
+import { DIRECT_NOTES_UI_URI, hostRendersApps } from "../ui/direct-notes";
 import { providerUnavailable, requireActiveClient, validationFailed } from "./provider-common";
 import { CONFIRM_INSTRUCTION, confirmedKey, findConfirmedResult, isConfirmed, issueConfirmation, type TwoStepCall } from "./two-step";
 
@@ -57,6 +58,18 @@ const outputSchema = z.object({
   preview: z.string().optional(),
   confirm_token: z.string().optional(),
   expires_at: z.string().optional(),
+  /** direct_note の確認のときだけ。顧客に届くのと同じカード（MCP Apps）に表示する内容 */
+  card: z
+    .object({
+      client_name: z.string(),
+      provider_name: z.string(),
+      timezone: z.string(),
+      period: z.string(),
+      text: z.string(),
+      stamp: stampSchema.nullable(),
+      valid_until: z.string(),
+    })
+    .optional(),
   message: z
     .object({
       id: z.string(),
@@ -84,23 +97,32 @@ export function registerSetTimedMessage(server: McpServer, props: ProviderProps,
       description:
         "顧客への伝言（direct_note）や、顧客側のAIへの指導方針（ai_guidance）を期間つきで登録する。取り消しもできる。" +
         "登録（create）は2回に分けて呼ぶ。1回目は confirm_token なしで呼び（まだ顧客には届かない）、" +
-        "返ってきた preview の本文を要約や言い換えをせず利用者に見せて同意を得てから、同じ引数に confirm_token を足してもう一度呼ぶ。" +
+        "返ってきた内容を結果の文章の指示どおり利用者に見せて（本文の要約や言い換えはしない）同意を得てから、同じ引数に confirm_token を足してもう一度呼ぶ。" +
         "文面を直すときは、直した内容で1回目からやり直す。利用者の同意なしに2回目を呼んではならない。取り消し（revoke）は1回でよい。" +
         "伝言には、気持ちを伝えるスタンプ（stamp）を1つ添えられる。" +
         "ai_guidance も顧客が読む可能性がある。顧客への評価や内部メモは書かず、update_client_program の provider_note を使うこと。",
       inputSchema: advertisedInputSchema(inputSchema),
       outputSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      _meta: { ui: { resourceUri: DIRECT_NOTES_UI_URI } },
     },
-    (args) =>
+    (args, extra) =>
       runTool(TOOL_NAME, props, async () => {
         const input = parseToolInput(inputSchema, args);
-        return input.ok ? setTimedMessage(env, props, input.data) : input.result;
+        if (!input.ok) return input.result;
+        const cardShown = hostRendersApps(extra.mcpReq.envelope ?? extra.mcpReq._meta);
+        return setTimedMessage(env, props, input.data, Date.now(), { cardShown });
       }),
   );
 }
 
-export async function setTimedMessage(env: Env, props: ProviderProps, args: Input, nowMs: number = Date.now()) {
+export async function setTimedMessage(
+  env: Env,
+  props: ProviderProps,
+  args: Input,
+  nowMs: number = Date.now(),
+  options: { cardShown?: boolean } = {},
+) {
   const db = env.DB;
   const ctx = await loadProviderContext(db, props);
   if (!ctx) return providerUnavailable();
@@ -113,7 +135,7 @@ export async function setTimedMessage(env: Env, props: ProviderProps, args: Inpu
     return validationFailed([{ path: "stamp", message: "スタンプを付けられるのは direct_note だけです" }]);
   }
   return args.action === "create"
-    ? create(env, props, ctx, args as Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>, nowMs)
+    ? create(env, props, ctx, args as Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>, nowMs, options.cardShown ?? false)
     : revoke(db, props, args.message_id!, nowMs);
 }
 
@@ -123,6 +145,7 @@ async function create(
   ctx: ProviderContext,
   args: Input & Required<Pick<Input, "client_id" | "kind" | "body" | "valid_until">>,
   nowMs: number,
+  cardShown: boolean,
 ) {
   const db = env.DB;
   const call: TwoStepCall = { env, props, toolName: TOOL_NAME, args, nowMs };
@@ -130,7 +153,7 @@ async function create(
   if (!target.ok) return target.result;
   const replay = await findConfirmedResult<Output>(call);
   if (replay) return toolOk(replay, "登録しました。");
-  const { ref, display_name: name } = target.client;
+  const { ref, display_name: name, provider_name: providerName } = target.client;
   const now = msToIso(nowMs);
   const live = await livePeriods(db, ref, now);
 
@@ -182,15 +205,36 @@ async function create(
   // 確認文に出した宛先・スタンプの言葉・期限が、確認のあとで変わっていたら確認からやり直す
   const state = { name, stamp: stamp && stampText(stamp), valid_until: message.valid_until };
   if (args.confirm_token === undefined) {
+    const period = `${from > nowMs ? localDateTime(from, ctx.timezone) : "登録後すぐ"} 〜 ${describeUntil(args.valid_until, until, ctx.timezone)}`;
     const preview = [
       args.kind === "direct_note"
         ? `${name}さんへの伝言を、次の内容で登録します。`
         : `${name}さんのAIへの指導方針を、次の内容で登録します（${name}さんが読む可能性があります）。`,
       `本文:\n${args.body}`,
       ...(stamp ? [`スタンプ: ${stampText(stamp)}`] : []),
-      `期間: ${from > nowMs ? localDateTime(from, ctx.timezone) : "登録後すぐ"} 〜 ${describeUntil(args.valid_until, until, ctx.timezone)}`,
+      `期間: ${period}`,
     ].join("\n");
     const result: Output = { status: "confirmation_required", preview, ...(await issueConfirmation(call, state)) };
+    if (args.kind === "direct_note") {
+      result.card = {
+        client_name: name,
+        provider_name: providerName,
+        timezone: ctx.timezone,
+        period,
+        text: args.body,
+        stamp,
+        valid_until: message.valid_until,
+      };
+      if (cardShown) {
+        // 画面（MCP Apps）が、顧客に届くのと同じカードを表示する。AIには同じ内容を繰り返させない
+        return toolOk(
+          result,
+          `${name}さんへの伝言の確認を、顧客に届くのと同じ見た目のカードで、宛先・期間と一緒に画面へ表示済みです。${CONFIRM_INSTRUCTION}` +
+            "本文・スタンプ・期間を返答に書き出さず、まだ送っていないことと、カードの内容でよいかだけを短く尋ねてください。" +
+            "利用者からカードが見えないと言われたら、preview を要約や言い換えをせずそのまま見せてください。",
+        );
+      }
+    }
     return toolOk(result, `${preview}\n${CONFIRM_INSTRUCTION}本文は要約や言い換えをせず、そのまま見せてください。`);
   }
   if (!(await isConfirmed(call, state))) return confirmInvalid();

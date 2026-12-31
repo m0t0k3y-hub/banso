@@ -16,6 +16,7 @@ import { registerSaveClientPlan } from "../tools/save_client_plan";
 import { registerSetPlanWeek } from "../tools/set_plan_week";
 import { registerSetTimedMessage } from "../tools/set_timed_message";
 import { registerUpdateClientProgram } from "../tools/update_client_program";
+import { registerDirectNotesUi } from "../ui/direct-notes";
 import { SERVER_VERSION } from "../version";
 
 /**
@@ -27,6 +28,8 @@ export function createProviderServer(props: ProviderProps, env: Env): McpServer 
     { instructions: commonSkills.provider.text, capabilities: { tools: { listChanged: false } } },
   );
   registerProviderTools(server, props, env);
+  // 伝言を登録する前の確認を、顧客に届くのと同じカードで見せる
+  registerDirectNotesUi(server);
   return server;
 }
 

@@ -31,6 +31,11 @@
   img.stamp { object-fit: contain; filter: none; border-radius: 8px; }
   .stamp-text { margin: 8px 0 0; font-size: 15px; font-weight: 700; }
   .until { margin: 8px 0 0; font-size: 12px; opacity: 0.75; }
+  /* 事業者側: 登録前の確認と、登録後の結果。伝言のカードと区別できる色にする */
+  .status { margin: 0; padding: 10px 16px; border-radius: 12px; background: #e9edf2; color: #1f2a37; font-size: 13px; line-height: 1.6; }
+  .status p { margin: 0; overflow-wrap: anywhere; }
+  .status .title { font-weight: 700; }
+  [data-theme="dark"] .status { background: #2a323d; color: #e3e9f1; }
   .confirm { margin: 10px 0 0; font-size: 13px; font-weight: 700; clear: both; }
   .confirm button {
     min-height: 44px;
@@ -158,24 +163,60 @@
     return area;
   }
 
+  /** 伝言1件のカード。顧客側の表示と、事業者側の登録前の確認で同じものを使う */
+  function noteCard(note, provider, timeZone) {
+    const card = document.createElement("section");
+    card.className = "note";
+    const stamp = stampNode(note.stamp);
+    const body = el("p", "body", String(note.text ?? ""));
+    card.append(el("p", "head", `📩 担当 ${provider}さんからの伝言`));
+    // 絵は本文の横に回り込ませるため先に、言葉だけのときは本文のあとに置く
+    if (stamp && stamp.tagName !== "P") card.append(stamp, body);
+    else card.append(body, ...(stamp ? [stamp] : []));
+    const until = untilLabel(note.valid_until, timeZone);
+    if (until) card.append(el("p", "until", `（${until}）`));
+    return card;
+  }
+
+  function statusNode(title, ...lines) {
+    const node = document.createElement("div");
+    node.className = "status";
+    node.append(el("p", "title", title), ...lines.map((line) => el("p", "", line)));
+    return node;
+  }
+
+  /** 事業者側（set_timed_message）の結果。それ以外の結果なら null */
+  function providerNodes(data) {
+    if (!data) return null;
+    if (data.status === "confirmation_required") {
+      const card = data.card;
+      if (!card) return [];
+      return [
+        statusNode(`${card.client_name}さんに、このように届きます（まだ送っていません）`, `期間: ${card.period}`),
+        noteCard(card, card.provider_name, card.timezone),
+      ];
+    }
+    if (data.status === "created") return [statusNode("✓ 登録しました")];
+    if (data.status === "revoked") return [statusNode("✓ 取り消しました")];
+    return null;
+  }
+
   function render(result) {
     lastResult = result;
     const data = result && result.structuredContent;
+    const provided = providerNodes(data);
+    if (provided) {
+      root.setAttribute("aria-label", "伝言の登録");
+      root.replaceChildren(...provided);
+      reportSize();
+      return;
+    }
     const notes = data && Array.isArray(data.direct_notes) ? data.direct_notes : [];
     const provider = (data && data.client && data.client.provider_name) || "担当者";
     const timeZone = (data && data.client && data.client.timezone) || "Asia/Tokyo";
     root.replaceChildren(
       ...notes.map((note) => {
-        const card = document.createElement("section");
-        card.className = "note";
-        const stamp = stampNode(note.stamp);
-        const body = el("p", "body", String(note.text ?? ""));
-        card.append(el("p", "head", `📩 担当 ${provider}さんからの伝言`));
-        // 絵は本文の横に回り込ませるため先に、言葉だけのときは本文のあとに置く
-        if (stamp && stamp.tagName !== "P") card.append(stamp, body);
-        else card.append(body, ...(stamp ? [stamp] : []));
-        const until = untilLabel(note.valid_until, timeZone);
-        if (until) card.append(el("p", "until", `（${until}）`));
+        const card = noteCard(note, provider, timeZone);
         const confirm = confirmNode(note);
         if (confirm) card.append(confirm);
         return card;
@@ -214,7 +255,7 @@
   });
 
   request("ui/initialize", {
-    appInfo: { name: "banso-direct-notes", version: "3.0.0" },
+    appInfo: { name: "banso-direct-notes", version: "4.0.0" },
     appCapabilities: {},
     protocolVersion: PROTOCOL_VERSION,
   })
