@@ -333,7 +333,8 @@ describe("list_clients_status の計画の状態（docs/detailed-design.md 4.7�
       ["2026-11-30", ["2026-12-07"]],
       ["2026-11-01", ["2026-11-10", "2026-12-19"]], // 1回行っただけでは戻らない
       ["2026-11-01", ["2026-11-10", "2026-12-19"], { weekCreated: "2026-12-18" }],
-      ["2026-11-01", ["2026-11-20"], { weekCreated: "2026-12-04" }], // 14日目が基準日と同じ
+      ["2026-11-01", ["2026-11-20"], { weekCreated: "2026-12-04" }], // 組み直したまま16日
+      ["2026-11-01", ["2026-11-20"], { weekCreated: "2026-12-07" }], // 組み直して13日
       ["2026-11-01", ["2026-11-21"], { weekCreated: "2026-12-04" }],
       ["2026-11-01", ["2026-11-10"], { paused: "2026-11-15", resumed: "2026-12-10" }],
       ["2026-11-01", ["2026-11-25"], { paused: "2026-11-26", resumed: "2026-12-05" }],
@@ -354,7 +355,7 @@ describe("list_clients_status の計画の状態（docs/detailed-design.md 4.7�
       expect(statuses.get(id)).toBe(status);
       seen.push(status);
     }
-    expect(seen).toEqual(["rebuild", "active", "rebuild", "active", "rebuild", "active", "active", "rebuild", "active", "rebuild"]);
+    expect(seen).toEqual(["rebuild", "active", "rebuild", "active", "rebuild", "active", "rebuild", "active", "rebuild", "active", "rebuild"]);
   });
 });
 
